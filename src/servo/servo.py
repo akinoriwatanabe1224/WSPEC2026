@@ -39,10 +39,10 @@ MAX_PULSE_WIDTH_SECONDS = 0.0023
 INITIAL_POSITION_DEGREES = 75.0
 
 # Candidate absolute position 1 for the final mechanism.
-ABSOLUTE_POSITION_1_DEGREES = 60.0
+ABSOLUTE_POSITION_1_DEGREES = 110.0
 
 # Candidate absolute position 2 for the final mechanism.
-ABSOLUTE_POSITION_2_DEGREES = 90.0
+ABSOLUTE_POSITION_2_DEGREES = 0.0
 
 # Waiting time after each movement. Increase this when observing the mechanism.
 WAIT_SECONDS = 2.0
