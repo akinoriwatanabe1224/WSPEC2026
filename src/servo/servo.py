@@ -1,13 +1,12 @@
-"""Move a TowerPro MG92B servo through three absolute positions.
+"""Test the TowerPro MG92B brake-servo positions.
 
 The control signal is connected to BCM GPIO13 (physical pin 33). Power the
 servo from a suitable 5.0 V to 6.6 V supply and connect the servo supply GND
 to the Raspberry Pi GND.
 
 The MG92B datasheet specifies approximately 150 degrees for a 700 to 2300 us
-pulse range. This program starts with that conservative range. Adjust the
-values in the configuration section below to determine the two positions for
-the final program.
+pulse range. The confirmed mechanism positions are 110 degrees with the brake
+released and 0 degrees with the brake applied.
 """
 
 from __future__ import annotations
@@ -34,15 +33,11 @@ MAX_ANGLE_DEGREES = 150.0
 MIN_PULSE_WIDTH_SECONDS = 0.0007
 MAX_PULSE_WIDTH_SECONDS = 0.0023
 
-# First position immediately after the test starts. Start near the center so
-# that the servo does not unexpectedly move to a mechanical end stop.
-INITIAL_POSITION_DEGREES = 75.0
+# Position used at power-on and whenever the brake is released.
+BRAKE_RELEASED_POSITION_DEGREES = 110.0
 
-# Candidate absolute position 1 for the final mechanism.
-ABSOLUTE_POSITION_1_DEGREES = 110.0
-
-# Candidate absolute position 2 for the final mechanism.
-ABSOLUTE_POSITION_2_DEGREES = 0.0
+# Position used whenever the brake is applied.
+BRAKE_APPLIED_POSITION_DEGREES = 0.0
 
 # Waiting time after each movement. Increase this when observing the mechanism.
 WAIT_SECONDS = 2.0
@@ -69,9 +64,8 @@ def validate_configuration() -> None:
         raise ValueError("wait times must not be negative")
 
     positions = {
-        "INITIAL_POSITION_DEGREES": INITIAL_POSITION_DEGREES,
-        "ABSOLUTE_POSITION_1_DEGREES": ABSOLUTE_POSITION_1_DEGREES,
-        "ABSOLUTE_POSITION_2_DEGREES": ABSOLUTE_POSITION_2_DEGREES,
+        "BRAKE_RELEASED_POSITION_DEGREES": BRAKE_RELEASED_POSITION_DEGREES,
+        "BRAKE_APPLIED_POSITION_DEGREES": BRAKE_APPLIED_POSITION_DEGREES,
     }
     for name, angle in positions.items():
         if not MIN_ANGLE_DEGREES <= angle <= MAX_ANGLE_DEGREES:
@@ -90,7 +84,7 @@ def move_to(servo: AngularServo, label: str, angle: float) -> None:
 
 
 def main() -> int:
-    """Run the initial -> position 1 -> position 2 test sequence."""
+    """Run the released -> applied -> released brake test sequence."""
 
     validate_configuration()
 
@@ -115,9 +109,9 @@ def main() -> int:
         print("-" * 56)
         time.sleep(START_DELAY_SECONDS)
 
-        move_to(servo, "INITIAL", INITIAL_POSITION_DEGREES)
-        move_to(servo, "ABSOLUTE POSITION 1", ABSOLUTE_POSITION_1_DEGREES)
-        move_to(servo, "ABSOLUTE POSITION 2", ABSOLUTE_POSITION_2_DEGREES)
+        move_to(servo, "POWER ON / BRAKE RELEASED", BRAKE_RELEASED_POSITION_DEGREES)
+        move_to(servo, "BRAKE APPLIED", BRAKE_APPLIED_POSITION_DEGREES)
+        move_to(servo, "BRAKE RELEASED", BRAKE_RELEASED_POSITION_DEGREES)
 
         print("Sequence finished")
         return 0
