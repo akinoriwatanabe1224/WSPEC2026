@@ -14,7 +14,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from vesc_usb import VescUsb, list_serial_ports
+try:
+    from .vesc_usb import VescUsb, list_serial_ports
+except ImportError:
+    # Support direct execution: python3 log_vesc_usb.py
+    from vesc_usb import VescUsb, list_serial_ports
 
 
 # ---------------------------------------------------------------------------
@@ -46,6 +50,8 @@ CSV_HEADER = [
     "duty_now_percent",
     "erpm",
     "motor_mechanical_rpm",
+    "motor_revolutions_signed",
+    "motor_revolutions_abs",
     "temp_fet_c",
     "temp_motor_c",
     "fault_code",
@@ -82,6 +88,18 @@ def get_value(obj: Any, name: str) -> Any:
     if obj is None:
         return None
     return getattr(obj, name, None)
+
+
+def tachometer_revolutions(
+    tachometer: int | None,
+    start_tachometer: int | None,
+    motor_pole_pairs: float,
+) -> float | None:
+    """Convert VESC 60-degree electrical tachometer steps to motor turns."""
+
+    if tachometer is None or start_tachometer is None:
+        return None
+    return (tachometer - start_tachometer) / (6.0 * motor_pole_pairs)
 
 
 def sanitize_suffix(text: str) -> str:
@@ -165,6 +183,8 @@ def telemetry_row(
     imu: Any,
     motor_pole_pairs: float,
     read_error: str = "",
+    tachometer_start: int | None = None,
+    tachometer_abs_start: int | None = None,
 ) -> list[Any]:
     """Build one CSV telemetry row."""
 
@@ -176,6 +196,19 @@ def telemetry_row(
         erpm / motor_pole_pairs
         if erpm is not None and motor_pole_pairs > 0
         else None
+    )
+
+    tachometer = get_value(values, "tachometer")
+    tachometer_abs = get_value(values, "tachometer_abs")
+    motor_revolutions_signed = tachometer_revolutions(
+        tachometer,
+        tachometer_start,
+        motor_pole_pairs,
+    )
+    motor_revolutions_abs = tachometer_revolutions(
+        tachometer_abs,
+        tachometer_abs_start,
+        motor_pole_pairs,
     )
 
     roll_rad = get_value(imu, "roll_rad")
@@ -195,12 +228,14 @@ def telemetry_row(
         duty_percent,
         erpm,
         mechanical_rpm,
+        motor_revolutions_signed,
+        motor_revolutions_abs,
         get_value(values, "temp_fet_c"),
         get_value(values, "temp_motor_c"),
         get_value(values, "fault_code"),
         get_value(values, "fault_name"),
-        get_value(values, "tachometer"),
-        get_value(values, "tachometer_abs"),
+        tachometer,
+        tachometer_abs,
         roll_rad,
         pitch_rad,
         yaw_rad,
@@ -301,6 +336,8 @@ def main() -> int:
     next_status = start_time
     last_sync = start_time
     imu_warning_shown = False
+    tachometer_start = None
+    tachometer_abs_start = None
 
     with log_path.open("x", newline="", encoding="utf-8-sig") as csv_file:
         writer = csv.writer(csv_file)
@@ -333,6 +370,10 @@ def main() -> int:
 
                     try:
                         values = vesc.get_values()
+                        if tachometer_start is None:
+                            tachometer_start = values.tachometer
+                        if tachometer_abs_start is None:
+                            tachometer_abs_start = values.tachometer_abs
                         if not args.no_imu:
                             try:
                                 imu = vesc.get_imu_data(IMU_MASK)
@@ -355,6 +396,8 @@ def main() -> int:
                             imu,
                             args.motor_pole_pairs,
                             read_error,
+                            tachometer_start=tachometer_start,
+                            tachometer_abs_start=tachometer_abs_start,
                         )
                     )
                     csv_file.flush()
@@ -376,12 +419,18 @@ def main() -> int:
                             if erpm is not None
                             else None
                         )
+                        motor_revolutions = tachometer_revolutions(
+                            get_value(values, "tachometer"),
+                            tachometer_start,
+                            args.motor_pole_pairs,
+                        )
                         print(
                             f"{elapsed_s:8.1f} s | "
                             f"Vin={fmt(get_value(values, 'voltage_in_v'))} V | "
                             f"Iin={fmt(get_value(values, 'current_in_a'))} A | "
                             f"Duty={fmt(duty_percent, 1)} % | "
                             f"RPM={fmt(mechanical_rpm, 0)} | "
+                            f"RunRev={fmt(motor_revolutions, 2)} | "
                             f"Fault={get_value(values, 'fault_name')}"
                         )
                         next_status = now_monotonic + 1.0

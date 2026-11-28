@@ -95,3 +95,84 @@ with Encoder() as encoder:
 ```
 
 初期値は回路図に合わせて、`CNT_EN=GPIO26`、SPI0、CS0（GPIO27へ割り当て）、Mode 0、500 kHz、32 bit、4逓倍です。INT（GPIO19）はポーリング読み取りでは使用しません。
+
+## 安全入力とVESC Kill
+
+VESCのADC2 Kill入力はBCM GPIO21（物理ピン40）から制御します。VESC Toolは`Kill Switch Mode = ADC2 High`に設定してください。
+
+| 機能 | BCM GPIO | 物理ピン | 論理 |
+|---|---:|---:|---|
+| EM入力 | 12 | 32 | 通常HIGH、非常停止LOW |
+| ブレーキサーボ | 13 | 33 | 110°解除、0°作動 |
+| VESC Kill | 21 | 40 | HIGH停止、LOW許可 |
+| 前バンパー | 23 | 16 | 押下HIGH |
+| 後バンパー | 24 | 18 | 押下HIGH |
+
+入力とKill出力の単体試験では、スイッチを離すとKillもLOWへ戻ります。テスト終了時はKill HIGHにして終了します。
+
+```bash
+python3 -m src.micro_switch.micro_switch
+python3 -m src.emergency.emergency
+```
+
+## manual運転
+
+manual運転ではモーター指令をVESCのPPM入力に任せ、プログラムはEM・バンパー、機械ブレーキ、VESCテレメトリ、エンコーダー、CSV保存を担当します。EMまたはバンパーを検知すると、GPIO21をHIGHにしてブレーキを0°へ動かし、再起動まで停止をラッチします。
+
+VESC Toolは`APP to Use = PPM and UART`にします。manualプログラムからDuty指令は送りません。
+
+```bash
+python3 main_manual.py
+```
+
+## auto運転
+
+auto運転を開始するとブレーキを110°へ解除します。この時点ではVESC KillをHIGHに保ちます。ターミナルへ目標上昇距離[m]を入力し、内容を確認して`y`を入力すると運転を開始します。
+
+autoではUSBからDuty指令を送ります。PPMアプリとの指令競合を避けるため、VESC Toolを`APP to Use = UART`へ変更するか、PPMの`Control Type = Off`にしてください。プロポは中立にして、auto中は操作しません。
+
+```bash
+python3 main_auto.py
+```
+
+駆動輪直径30 mm、エンコーダー5120 PPR、4逓倍、駆動輪との比率1対1として、約217299.5 count/mで距離を計算します。LS7366Rの生値はゼロにせず、開始時の安定値から差分を積算します。
+
+Dutyは加速距離で増加し、中央で最大Dutyを維持し、減速距離で低下します。目標距離が短い場合は最大Dutyへ到達しない三角形状になります。到着後はブレーキを掛けて5秒待ち、要求距離ではなく実際に停止した位置から開始時の相対0 mへ戻ります。
+
+主要な調整値は`main_auto.py`の先頭にまとめています。
+
+- `MAX_DUTY_PERCENT`: 最大Duty。初期値5%。参考ZIPは40%
+- `MIN_DUTY_PERCENT`: 動き始めに使用する最小Duty
+- `ACCELERATION_DISTANCE_M` / `DECELERATION_DISTANCE_M`: 加速・減速距離
+- `MAX_POSITION_TOLERANCE_M`: 最大到着許容差。初期値0.50 m
+- `TIME_SAFETY_FACTOR`: 推定時間の安全率。初期値1.5
+- `MOTOR_TEMPERATURE_PAUSE_C`: 70℃で一時停止
+- `MOTOR_TEMPERATURE_RESUME_C`: 60℃で運転再開
+
+EM・バンパー、エンコーダー異常値、VESC通信エラー、VESC fault、制限時間超過、プログラム例外では、理由をターミナルとCSVへ記録してKill HIGH・ブレーキ0°にします。重大異常後はプロセスをすぐ終了せず、オペレーターが確認して`Ctrl+C`を押すまで停止出力を保持します。
+
+## tmuxでの実行
+
+tmuxを使うとSSH接続が切れてもプログラムを継続できます。autoは距離入力と確認があるため、tmuxを開始してから実行します。
+
+```bash
+cd ~/SELECT4
+tmux new -s select_auto
+python3 main_auto.py
+```
+
+`Ctrl+B`を押してから`D`で画面を切り離します。再接続は次のコマンドです。
+
+```bash
+tmux attach -t select_auto
+```
+
+manualの場合はセッション名を変えます。
+
+```bash
+cd ~/SELECT4
+tmux new -s select_manual
+python3 main_manual.py
+```
+
+tmuxが継続できるのはSSH切断時だけです。ラズパイの電源断、OS停止、プログラム異常終了を継続させる機能ではありません。
