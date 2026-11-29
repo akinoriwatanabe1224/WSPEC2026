@@ -1,8 +1,8 @@
 """前後バンパーのマイクロスイッチとVESC Kill出力を確認する。
 
 スイッチは3.3 VをCOM、NOをGPIOへ接続し、内部プルダウンを使用する。
-前後どちらかが押されている間だけGPIO21をHIGHにし、両方を離すと
-LOWへ戻す。VESC ToolはKill Switch ModeをADC2 Highに設定する。
+前後どちらかが0.5秒連続で押された場合にGPIO21をHIGHにし、確認済みの
+スイッチを離すとLOWへ戻す。VESC ToolはKill Switch ModeをADC2 Highに設定する。
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ FRONT_GPIO = 23
 BACK_GPIO = 24
 VESC_KILL_GPIO = 21
 BOUNCE_TIME_SECONDS = 0.05
+BUMPER_CONFIRM_SECONDS = 0.5
+POLL_INTERVAL_SECONDS = 0.02
 
 
 def print_state(name: str, gpio: int, pressed: bool) -> None:
@@ -26,20 +28,19 @@ def print_state(name: str, gpio: int, pressed: bool) -> None:
     print(f"[{timestamp}] {name:<5} GPIO{gpio}: {state}", flush=True)
 
 
-def update_kill(
-    front: Button,
-    back: Button,
-    kill_output: DigitalOutputDevice,
-) -> None:
-    """押されているバンパーがあればVESC KillをHIGHにする。"""
+def update_hold_state(
+    pressed: bool,
+    started_at: float | None,
+    now: float,
+) -> tuple[float | None, bool]:
+    """HIGHの開始時刻と、0.5秒連続確認できたかを返す。"""
 
-    if front.is_pressed or back.is_pressed:
-        kill_output.on()
-        state = "HIGH (KILL)"
-    else:
-        kill_output.off()
-        state = "LOW (READY)"
-    print(f"VESC Kill GPIO{VESC_KILL_GPIO}: {state}", flush=True)
+    if not pressed:
+        return None, False
+    if started_at is None:
+        started_at = now
+    confirmed = now - started_at >= BUMPER_CONFIRM_SECONDS
+    return started_at, confirmed
 
 
 def main() -> int:
@@ -62,28 +63,67 @@ def main() -> int:
         initial_value=True,
     )
 
-    def report(name: str, gpio: int, pressed: bool) -> None:
-        print_state(name, gpio, pressed)
-        update_kill(front, back, kill_output)
-
-    front.when_pressed = lambda: report("FRONT", FRONT_GPIO, True)
-    front.when_released = lambda: report("FRONT", FRONT_GPIO, False)
-    back.when_pressed = lambda: report("BACK", BACK_GPIO, True)
-    back.when_released = lambda: report("BACK", BACK_GPIO, False)
-
     print("Bumper microswitch test")
     print("Front: BCM GPIO23 / Back: BCM GPIO24")
     print("VESC Kill: BCM GPIO21 / physical pin 40")
     print("Active HIGH with internal pull-down")
+    print(f"Kill condition: HIGH continuously for {BUMPER_CONFIRM_SECONDS:.1f} s")
     print("Press Ctrl+C to stop")
     print("-" * 52)
-    print_state("FRONT", FRONT_GPIO, front.is_pressed)
-    print_state("BACK", BACK_GPIO, back.is_pressed)
-    update_kill(front, back, kill_output)
+    previous_front = front.is_pressed
+    previous_back = back.is_pressed
+    print_state("FRONT", FRONT_GPIO, previous_front)
+    print_state("BACK", BACK_GPIO, previous_back)
+
+    front_started_at: float | None = None
+    back_started_at: float | None = None
+    front_confirmed = False
+    back_confirmed = False
+    kill_active = True
 
     try:
         while True:
-            time.sleep(1.0)
+            now = time.monotonic()
+            front_pressed = front.is_pressed
+            back_pressed = back.is_pressed
+
+            if front_pressed != previous_front:
+                print_state("FRONT", FRONT_GPIO, front_pressed)
+                previous_front = front_pressed
+            if back_pressed != previous_back:
+                print_state("BACK", BACK_GPIO, back_pressed)
+                previous_back = back_pressed
+
+            front_started_at, new_front_confirmed = update_hold_state(
+                front_pressed,
+                front_started_at,
+                now,
+            )
+            back_started_at, new_back_confirmed = update_hold_state(
+                back_pressed,
+                back_started_at,
+                now,
+            )
+
+            if new_front_confirmed and not front_confirmed:
+                print("FRONT confirmed after 0.5 s", flush=True)
+            if new_back_confirmed and not back_confirmed:
+                print("BACK confirmed after 0.5 s", flush=True)
+            front_confirmed = new_front_confirmed
+            back_confirmed = new_back_confirmed
+
+            should_kill = front_confirmed or back_confirmed
+            if should_kill != kill_active:
+                kill_active = should_kill
+                if kill_active:
+                    kill_output.on()
+                    state = "HIGH (KILL)"
+                else:
+                    kill_output.off()
+                    state = "LOW (READY)"
+                print(f"VESC Kill GPIO{VESC_KILL_GPIO}: {state}", flush=True)
+
+            time.sleep(POLL_INTERVAL_SECONDS)
     except KeyboardInterrupt:
         print("\nBumper test finished")
         return 0

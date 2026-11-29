@@ -100,6 +100,7 @@ DUTY_ZERO_CONFIRM_TIMEOUT_SECONDS = 2.0
 # 入力と記録周期。
 INPUT_BOUNCE_SECONDS = 0.05
 BUMPER_STARTUP_DELAY_SECONDS = 3.0
+BUMPER_CONFIRM_SECONDS = 0.5
 UPPER_LIMIT_CONFIRM_SECONDS = 5.0
 UPPER_LIMIT_RELEASE_TIMEOUT_SECONDS = 10.0
 UPPER_LIMIT_RELEASE_MAX_DISTANCE_M = 0.30
@@ -164,17 +165,83 @@ class SafetyMonitor:
         self.upper_limit_interrupted = threading.Event()
         self.upper_limit_detected_at: float | None = None
         self.upper_limit_return_started_at: float | None = None
+        self._bumper_monitoring_enabled = False
+        self._front_pressed_at: float | None = None
+        self._back_pressed_at: float | None = None
+        self._front_confirmed = False
+        self._back_confirmed = False
+
+    def enable_bumper_monitoring(self) -> None:
+        """起動待機後にfront/backの連続時間計測を開始する。"""
+
+        with self._lock:
+            self._bumper_monitoring_enabled = True
+            self._front_pressed_at = None
+            self._back_pressed_at = None
+            self._front_confirmed = False
+            self._back_confirmed = False
+
+    def poll_bumpers(self) -> None:
+        """0.5秒連続HIGHになったバンパーだけを有効にする。"""
+
+        now = time.monotonic()
+        front_pressed_action = False
+        front_released_action = False
+        back_pressed_action = False
+        front_started_at: float | None = None
+
+        with self._lock:
+            if not self._bumper_monitoring_enabled:
+                return
+
+            if self.front.is_pressed:
+                if self._front_pressed_at is None:
+                    self._front_pressed_at = now
+                if (
+                    not self._front_confirmed
+                    and now - self._front_pressed_at >= BUMPER_CONFIRM_SECONDS
+                ):
+                    self._front_confirmed = True
+                    front_started_at = self._front_pressed_at
+                    front_pressed_action = True
+            else:
+                front_released_action = self._front_confirmed
+                self._front_pressed_at = None
+                self._front_confirmed = False
+
+            if self.back.is_pressed:
+                if self._back_pressed_at is None:
+                    self._back_pressed_at = now
+                if (
+                    not self._back_confirmed
+                    and now - self._back_pressed_at >= BUMPER_CONFIRM_SECONDS
+                ):
+                    self._back_confirmed = True
+                    back_pressed_action = True
+            else:
+                self._back_pressed_at = None
+                self._back_confirmed = False
+
+        # 各処理は内部で同じロックを使うため、ロックを解放してから呼ぶ。
+        if front_pressed_action:
+            self.handle_front_pressed(front_started_at)
+        if front_released_action:
+            self.handle_front_released()
+        if back_pressed_action:
+            self.trip("LOWER_LIMIT_BACK")
 
     def current_input_reasons(self) -> list[str]:
         """現在作動している安全入力名を返す。"""
 
+        self.poll_bumpers()
         reasons: list[str] = []
         if self.emergency.is_active:
             reasons.append("EMERGENCY")
-        if self.front.is_pressed:
-            reasons.append("UPPER_LIMIT_FRONT")
-        if self.back.is_pressed:
-            reasons.append("LOWER_LIMIT_BACK")
+        with self._lock:
+            if self._front_confirmed:
+                reasons.append("UPPER_LIMIT_FRONT")
+            if self._back_confirmed:
+                reasons.append("LOWER_LIMIT_BACK")
         return reasons
 
     def set_mode(self, mode: str) -> None:
@@ -187,16 +254,19 @@ class SafetyMonitor:
                 self.upper_limit_interrupted.clear()
                 self.upper_limit_detected_at = None
 
-    def handle_front_pressed(self) -> None:
+    def handle_front_pressed(self, detected_at: float | None = None) -> None:
         """上昇中のfrontは折り返し要求、それ以外は安全停止にする。"""
 
         should_trip = False
         with self._lock:
             if self.mode == "UP":
                 if not self.upper_limit_event.is_set():
-                    self.upper_limit_detected_at = time.monotonic()
+                    # 5秒確認は0.5秒ノイズ確認を含む、最初のHIGHから数える。
+                    self.upper_limit_detected_at = (
+                        time.monotonic() if detected_at is None else detected_at
+                    )
                     print(
-                        "\n[UPPER LIMIT] frontを検知。Duty 0へ移行します",
+                        "\n[UPPER LIMIT] frontが0.5秒継続。Duty 0へ移行します",
                         flush=True,
                     )
                 self.upper_limit_event.set()
@@ -274,6 +344,7 @@ class SafetyMonitor:
     def raise_if_tripped(self) -> None:
         """停止がラッチされていれば運転ループを終了させる。"""
 
+        self.poll_bumpers()
         if self.event.is_set():
             raise AutoControlError(f"安全停止: {self.reason}")
 
@@ -447,6 +518,8 @@ def validate_settings() -> None:
         raise ValueError("制御周期とエンコーダー最大速度は正にしてください")
     if BUMPER_STARTUP_DELAY_SECONDS < 0:
         raise ValueError("バンパー監視開始待ち時間は0以上にしてください")
+    if BUMPER_CONFIRM_SECONDS < 0:
+        raise ValueError("バンパー連続確認時間は0以上にしてください")
 
 
 def wait_before_bumper_monitoring(safety: SafetyMonitor) -> None:
@@ -460,6 +533,15 @@ def wait_before_bumper_monitoring(safety: SafetyMonitor) -> None:
     while time.monotonic() < deadline:
         safety.raise_if_tripped()
         time.sleep(0.05)
+
+
+def confirm_initial_bumper_state(safety: SafetyMonitor) -> None:
+    """起動時にHIGHなら、Kill中のまま連続0.5秒か確認する。"""
+
+    while safety.front.is_pressed or safety.back.is_pressed:
+        safety.raise_if_tripped()
+        time.sleep(0.02)
+    safety.raise_if_tripped()
 
 
 def release_brake(servo: AngularServo) -> None:
@@ -886,9 +968,13 @@ def prompt_target_distance() -> float | None:
     print(f"加速/減速距離     : {ACCELERATION_DISTANCE_M:.2f} / {DECELERATION_DISTANCE_M:.2f} m")
     print(f"到着後待機        : {GOAL_WAIT_SECONDS:.1f} s")
     print(
-        f"上端front         : {UPPER_LIMIT_CONFIRM_SECONDS:.1f}秒連続検知で自動復帰"
+        f"上端front         : {BUMPER_CONFIRM_SECONDS:.1f}秒で停止、"
+        f"{UPPER_LIMIT_CONFIRM_SECONDS:.1f}秒連続検知で自動復帰"
     )
-    print("下端back          : 即時安全停止（自動復帰なし）")
+    print(
+        f"下端back          : {BUMPER_CONFIRM_SECONDS:.1f}秒連続検知で安全停止"
+        "（自動復帰なし）"
+    )
     print("停止地点から起動時の相対0 mまで自動的に戻ります")
     print("重要: auto時はVESC ToolをUART、またはPPM Control TypeをOffにしてください")
     print("-" * 64)
@@ -985,9 +1071,8 @@ def main() -> int:
                 safety.raise_if_tripped()
 
             wait_before_bumper_monitoring(safety)
-            front.when_pressed = safety.handle_front_pressed
-            front.when_released = safety.handle_front_released
-            back.when_pressed = lambda: safety.trip("LOWER_LIMIT_BACK")
+            safety.enable_bumper_monitoring()
+            confirm_initial_bumper_state(safety)
 
             initial_reasons = safety.current_input_reasons()
             if initial_reasons:

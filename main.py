@@ -66,6 +66,7 @@ BRAKE_SERVO_MOVE_SECONDS = 1.0
 # Front/back bumpers are NO contacts: normal LOW, pressed HIGH.
 BUMPER_BOUNCE_SECONDS = 0.05
 BUMPER_STARTUP_DELAY_SECONDS = 3.0
+BUMPER_CONFIRM_SECONDS = 0.5
 
 # Emergency input uses the external 5 V divider and NC contact:
 # normal HIGH, emergency press or wire break LOW.
@@ -145,16 +146,61 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def safety_inputs(front: Button, back: Button, emergency: DigitalInputDevice) -> list[str]:
-    """Return the names of all currently active safety inputs."""
+class BumperHoldFilter:
+    """HIGHが指定時間連続したバンパーだけを有効にする。"""
+
+    def __init__(self, confirm_seconds: float) -> None:
+        self.confirm_seconds = confirm_seconds
+        self._front_started_at: float | None = None
+        self._back_started_at: float | None = None
+
+    def confirmed_reasons(
+        self,
+        front_pressed: bool,
+        back_pressed: bool,
+        now: float | None = None,
+    ) -> list[str]:
+        """継続時間を更新し、確認済みのバンパー名を返す。"""
+
+        current_time = time.monotonic() if now is None else now
+        reasons: list[str] = []
+
+        if front_pressed:
+            if self._front_started_at is None:
+                self._front_started_at = current_time
+            if current_time - self._front_started_at >= self.confirm_seconds:
+                reasons.append("FRONT_BUMPER")
+        else:
+            self._front_started_at = None
+
+        if back_pressed:
+            if self._back_started_at is None:
+                self._back_started_at = current_time
+            if current_time - self._back_started_at >= self.confirm_seconds:
+                reasons.append("BACK_BUMPER")
+        else:
+            self._back_started_at = None
+
+        return reasons
+
+
+def safety_inputs(
+    front: Button,
+    back: Button,
+    emergency: DigitalInputDevice,
+    bumper_filter: BumperHoldFilter,
+) -> list[str]:
+    """EMと、連続確認済みのバンパー入力名を返す。"""
 
     reasons: list[str] = []
     if emergency.is_active:
         reasons.append("EMERGENCY")
-    if front.is_pressed:
-        reasons.append("FRONT_BUMPER")
-    if back.is_pressed:
-        reasons.append("BACK_BUMPER")
+    reasons.extend(
+        bumper_filter.confirmed_reasons(
+            front.is_pressed,
+            back.is_pressed,
+        )
+    )
     return reasons
 
 
@@ -173,6 +219,23 @@ def wait_before_bumper_monitoring(
             return ["EMERGENCY"]
         time.sleep(0.05)
     return []
+
+
+def confirm_initial_bumper_state(
+    front: Button,
+    back: Button,
+    emergency: DigitalInputDevice,
+    bumper_filter: BumperHoldFilter,
+) -> list[str]:
+    """起動時にHIGHなら、Kill中のまま0.5秒の連続確認を行う。"""
+
+    while True:
+        reasons = safety_inputs(front, back, emergency, bumper_filter)
+        if reasons:
+            return reasons
+        if not front.is_pressed and not back.is_pressed:
+            return []
+        time.sleep(0.02)
 
 
 def apply_stop(kill_output: DigitalOutputDevice, servo: AngularServo) -> None:
@@ -207,6 +270,8 @@ def main() -> int:
 
     if args.hz <= 0:
         raise ValueError("--hz must be positive")
+    if BUMPER_CONFIRM_SECONDS < 0:
+        raise ValueError("BUMPER_CONFIRM_SECONDS must be zero or positive")
 
     sample_period = 1.0 / args.hz
 
@@ -294,11 +359,17 @@ def main() -> int:
         encoder_run_count = 0
         previous_encoder_time = time.monotonic()
         counts_per_revolution = ENCODER_PPR * ENCODER_QUADRATURE
+        bumper_filter = BumperHoldFilter(BUMPER_CONFIRM_SECONDS)
 
         # 起動ノイズを停止履歴として残さない。待機中はKill HIGH・ブレーキ0°。
         initial_reasons = wait_before_bumper_monitoring(emergency)
         if not initial_reasons:
-            initial_reasons = safety_inputs(front, back, emergency)
+            initial_reasons = confirm_initial_bumper_state(
+                front,
+                back,
+                emergency,
+                bumper_filter,
+            )
         safety_latched = bool(initial_reasons)
         safety_reason = "+".join(initial_reasons)
         if safety_latched:
@@ -313,6 +384,9 @@ def main() -> int:
         print(f"USB memory: {log_path.parent.parent}")
         print(f"CSV file  : {log_path}")
         print(f"Log rate  : {args.hz:g} Hz")
+        print(
+            f"Bumpers    : HIGH for {BUMPER_CONFIRM_SECONDS:.1f} s to stop"
+        )
         print("Safety stop is latched; restart after checking the cause")
         print("Press Ctrl+C to stop, apply the brake, and close the log")
 
@@ -333,7 +407,12 @@ def main() -> int:
                     timespec="milliseconds"
                 )
 
-                active_reasons = safety_inputs(front, back, emergency)
+                active_reasons = safety_inputs(
+                    front,
+                    back,
+                    emergency,
+                    bumper_filter,
+                )
                 if active_reasons and not safety_latched:
                     safety_latched = True
                     safety_reason = "+".join(active_reasons)
