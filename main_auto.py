@@ -49,8 +49,9 @@ DRIVE_WHEEL_DIAMETER_M = 0.030
 ENCODER_PPR = Encoder.DEFAULT_PPR
 ENCODER_QUADRATURE = 4
 
-# Duty設定。参考ZIPは最大40%だったが、初回確認用に5%から開始する。
-MAX_DUTY_PERCENT = 5.0
+# Duty設定。上昇と復帰を別々に調整できる。参考ZIPの最大値は40%。
+UP_MAX_DUTY_PERCENT = 5.0
+RETURN_MAX_DUTY_PERCENT = 5.0
 MIN_DUTY_PERCENT = 2.0
 UP_DUTY_SIGN = -1.0
 RETURN_DUTY_SIGN = 1.0
@@ -93,9 +94,14 @@ SERVO_MIN_PULSE_WIDTH_SECONDS = 0.0007
 SERVO_MAX_PULSE_WIDTH_SECONDS = 0.0023
 BRAKE_SERVO_MOVE_SECONDS = 1.0
 MOTOR_SETTLE_BEFORE_BRAKE_SECONDS = 0.5
+DUTY_ZERO_TOLERANCE_PERCENT = 0.5
+DUTY_ZERO_CONFIRM_TIMEOUT_SECONDS = 2.0
 
 # 入力と記録周期。
 INPUT_BOUNCE_SECONDS = 0.05
+UPPER_LIMIT_CONFIRM_SECONDS = 5.0
+UPPER_LIMIT_RELEASE_TIMEOUT_SECONDS = 10.0
+UPPER_LIMIT_RELEASE_MAX_DISTANCE_M = 0.30
 CONTROL_RATE_HZ = 20.0
 USB_SYNC_INTERVAL_SECONDS = 5.0
 MOTOR_POLE_PAIRS = 7.0
@@ -130,7 +136,7 @@ class AutoControlError(RuntimeError):
 
 
 class SafetyMonitor:
-    """EM・バンパー・重大異常をラッチし、直ちにKillとブレーキを掛ける。"""
+    """EM・下端・重大異常と、上端の折り返し処理を管理する。"""
 
     def __init__(
         self,
@@ -148,6 +154,11 @@ class SafetyMonitor:
         self.event = threading.Event()
         self.reason = ""
         self._lock = threading.Lock()
+        self.mode = "NORMAL"
+        self.upper_limit_event = threading.Event()
+        self.upper_limit_interrupted = threading.Event()
+        self.upper_limit_detected_at: float | None = None
+        self.upper_limit_return_started_at: float | None = None
 
     def current_input_reasons(self) -> list[str]:
         """現在作動している安全入力名を返す。"""
@@ -156,10 +167,92 @@ class SafetyMonitor:
         if self.emergency.is_active:
             reasons.append("EMERGENCY")
         if self.front.is_pressed:
-            reasons.append("FRONT_BUMPER")
+            reasons.append("UPPER_LIMIT_FRONT")
         if self.back.is_pressed:
-            reasons.append("BACK_BUMPER")
+            reasons.append("LOWER_LIMIT_BACK")
         return reasons
+
+    def set_mode(self, mode: str) -> None:
+        """front入力の扱いを現在の運転段階に合わせて切り替える。"""
+
+        with self._lock:
+            self.mode = mode
+            if mode == "UP":
+                self.upper_limit_event.clear()
+                self.upper_limit_interrupted.clear()
+                self.upper_limit_detected_at = None
+
+    def handle_front_pressed(self) -> None:
+        """上昇中のfrontは折り返し要求、それ以外は安全停止にする。"""
+
+        should_trip = False
+        with self._lock:
+            if self.mode == "UP":
+                if not self.upper_limit_event.is_set():
+                    self.upper_limit_detected_at = time.monotonic()
+                    print(
+                        "\n[UPPER LIMIT] frontを検知。Duty 0へ移行します",
+                        flush=True,
+                    )
+                self.upper_limit_event.set()
+            elif self.mode == "RETURN_CLEARING_UPPER":
+                # 復帰開始時はスイッチから離れるまで押下状態を許容する。
+                return
+            else:
+                should_trip = True
+        if should_trip:
+            self.trip("UPPER_LIMIT_FRONT")
+
+    def handle_front_released(self) -> None:
+        """復帰開始後に上端スイッチから離れたことを記録する。"""
+
+        with self._lock:
+            if self.mode == "UP" and self.upper_limit_event.is_set():
+                # 一瞬でも解除された場合は「連続5秒」ではない。
+                self.upper_limit_interrupted.set()
+            elif self.mode == "RETURN_CLEARING_UPPER":
+                self.mode = "RETURN"
+                print(
+                    "[RETURN] 上端スイッチが解除されました",
+                    flush=True,
+                )
+
+    def prepare_return_from_upper(self) -> None:
+        """front押下状態から安全に離れるための復帰モードへ切り替える。"""
+
+        with self._lock:
+            self.mode = "RETURN_CLEARING_UPPER"
+            self.upper_limit_event.clear()
+            self.upper_limit_interrupted.clear()
+            self.upper_limit_return_started_at = time.monotonic()
+
+    def upper_release_pending(self) -> bool:
+        """上端スイッチからまだ離れていない復帰状態かを返す。"""
+
+        with self._lock:
+            return self.mode == "RETURN_CLEARING_UPPER"
+
+    def check_upper_release_during_return(self, progress_m: float) -> None:
+        """復帰しても上端スイッチが解除されない場合は故障として停止する。"""
+
+        with self._lock:
+            if self.mode != "RETURN_CLEARING_UPPER":
+                return
+            started_at = self.upper_limit_return_started_at
+
+        if not self.front.is_pressed:
+            self.handle_front_released()
+            return
+
+        elapsed = time.monotonic() - (started_at or time.monotonic())
+        if (
+            elapsed > UPPER_LIMIT_RELEASE_TIMEOUT_SECONDS
+            or progress_m > UPPER_LIMIT_RELEASE_MAX_DISTANCE_M
+        ):
+            raise AutoControlError(
+                "復帰開始後も上端スイッチが解除されません: "
+                f"経過={elapsed:.1f}s, 復帰移動={progress_m:.3f}m"
+            )
 
     def trip(self, reason: str) -> None:
         """停止理由をラッチし、VESC Killと機械ブレーキを作動させる。"""
@@ -170,6 +263,7 @@ class SafetyMonitor:
                 print(f"\n[SAFETY STOP] {reason}", flush=True)
             self.kill_output.on()
             self.servo.angle = BRAKE_APPLIED_ANGLE_DEGREES
+            self.mode = "STOPPED"
             self.event.set()
 
     def raise_if_tripped(self) -> None:
@@ -322,8 +416,10 @@ def build_parser() -> argparse.ArgumentParser:
 def validate_settings() -> None:
     """上部の機体パラメーターに危険な矛盾がないか起動前に確認する。"""
 
-    if not 0 < MIN_DUTY_PERCENT <= MAX_DUTY_PERCENT <= 100:
-        raise ValueError("MIN/MAX_DUTY_PERCENTの設定が不正です")
+    if not 0 < MIN_DUTY_PERCENT <= UP_MAX_DUTY_PERCENT <= 100:
+        raise ValueError("上昇側のMIN/MAX Duty設定が不正です")
+    if not 0 < MIN_DUTY_PERCENT <= RETURN_MAX_DUTY_PERCENT <= 100:
+        raise ValueError("復帰側のMIN/MAX Duty設定が不正です")
     if UP_DUTY_SIGN not in (-1.0, 1.0) or RETURN_DUTY_SIGN != -UP_DUTY_SIGN:
         raise ValueError("上昇Dutyと復帰Dutyは逆符号にしてください")
     if ACCELERATION_DISTANCE_M < 0 or DECELERATION_DISTANCE_M < 0:
@@ -367,13 +463,41 @@ def hold_error_stop(safety: SafetyMonitor) -> None:
         time.sleep(1.0)
 
 
-def stop_and_apply_brake(vesc: VescUsb, servo: AngularServo) -> None:
-    """Dutyを0%にしてから機械ブレーキを掛ける。"""
+def stop_and_apply_brake(vesc: VescUsb, servo: AngularServo) -> Any:
+    """VESCテレメトリでDuty 0を確認してから機械ブレーキを掛ける。"""
 
+    print("[STOP] Duty 0%を送信します", flush=True)
     send_zero_duty(vesc)
+    deadline = time.monotonic() + DUTY_ZERO_CONFIRM_TIMEOUT_SECONDS
+    values: Any = None
+
+    while time.monotonic() < deadline:
+        values = vesc.get_values()
+        duty_ratio = get_value(values, "duty_now")
+        duty_percent = duty_ratio * 100.0 if duty_ratio is not None else None
+        if (
+            duty_percent is not None
+            and abs(duty_percent) <= DUTY_ZERO_TOLERANCE_PERCENT
+        ):
+            print(
+                f"[STOP] Duty 0確認: {duty_percent:+.3f}%",
+                flush=True,
+            )
+            break
+        vesc.stop_motor()
+        time.sleep(0.05)
+    else:
+        raise AutoControlError(
+            "Duty 0を確認できないため、機械ブレーキの通常動作を中止: "
+            f"確認時間={DUTY_ZERO_CONFIRM_TIMEOUT_SECONDS:.1f}s"
+        )
+
+    # Duty 0確認後に短時間待ち、機械ブレーキを0°へ動かす。
     time.sleep(MOTOR_SETTLE_BEFORE_BRAKE_SECONDS)
+    print("[STOP] Duty 0確認後、機械ブレーキを掛けます", flush=True)
     servo.angle = BRAKE_APPLIED_ANGLE_DEGREES
     time.sleep(BRAKE_SERVO_MOVE_SECONDS)
+    return values
 
 
 def stable_encoder_baseline(encoder: Encoder) -> int:
@@ -424,7 +548,7 @@ def cool_motor_if_needed(
         f"{MOTOR_TEMPERATURE_RESUME_C:.1f}℃以下まで待機します"
     )
     cooling_start = time.monotonic()
-    stop_and_apply_brake(vesc, safety.servo)
+    values = stop_and_apply_brake(vesc, safety.servo)
 
     while True:
         safety.raise_if_tripped()
@@ -447,9 +571,78 @@ def cool_motor_if_needed(
             break
         time.sleep(1.0)
 
+    if safety.upper_limit_event.is_set():
+        # 冷却中に上端を検知した場合、ブレーキを解除せず折り返し処理へ渡す。
+        print("[COOLING] 上端検知中のためブレーキを保持します")
+        return values, time.monotonic() - cooling_start
+
     release_brake(safety.servo)
     print("[COOLING] 冷却完了。運転を再開します")
     return values, time.monotonic() - cooling_start
+
+
+def confirm_upper_limit_and_stop(
+    vesc: VescUsb,
+    tracker: EncoderTracker,
+    safety: SafetyMonitor,
+    logger: AutoCsvLogger,
+    values: Any,
+    remaining_distance_m: float,
+) -> Any:
+    """上端検知で停止し、frontが連続5秒作動したことを確認する。"""
+
+    # 通常の折り返しなので、Duty 0確認後に機械ブレーキを掛ける。
+    values = stop_and_apply_brake(vesc, safety.servo)
+    safety.kill_output.on()
+    detected_at = safety.upper_limit_detected_at or time.monotonic()
+    next_status = 0.0
+
+    while True:
+        safety.raise_if_tripped()
+        if safety.upper_limit_interrupted.is_set() or not safety.front.is_pressed:
+            raise AutoControlError(
+                "上端スイッチが5秒確認前に解除されました。"
+                "誤検知または接触不良の可能性があります"
+            )
+
+        elapsed = time.monotonic() - detected_at
+        if elapsed >= UPPER_LIMIT_CONFIRM_SECONDS:
+            logger.write(
+                values,
+                tracker,
+                "UPPER_LIMIT_CONFIRMED",
+                0.0,
+                remaining_distance_m,
+                safety,
+                event="UPPER_LIMIT_CONFIRMED",
+            )
+            print(
+                f"[UPPER LIMIT] {elapsed:.1f}秒連続検知。自動復帰へ移行します",
+                flush=True,
+            )
+            return values
+
+        vesc.stop_motor()
+        values = vesc.get_values()
+        check_vesc_values(values)
+        tracker.update()
+        logger.write(
+            values,
+            tracker,
+            "UPPER_LIMIT_CONFIRM",
+            0.0,
+            remaining_distance_m,
+            safety,
+            event="UPPER_LIMIT_WAIT",
+        )
+        if time.monotonic() >= next_status:
+            print(
+                f"[UPPER LIMIT] 連続検知 {elapsed:.1f} / "
+                f"{UPPER_LIMIT_CONFIRM_SECONDS:.1f}秒",
+                flush=True,
+            )
+            next_status = time.monotonic() + 1.0
+        time.sleep(1.0 / CONTROL_RATE_HZ)
 
 
 def run_motion_segment(
@@ -459,11 +652,12 @@ def run_motion_segment(
     safety: SafetyMonitor,
     logger: AutoCsvLogger,
     direction_sign: float,
+    maximum_duty_percent: float,
     segment_distance_m: float,
     tolerance_m: float,
     return_to_zero: bool,
     initial_values: Any,
-) -> Any:
+) -> tuple[Any, str]:
     """1区間を台形Dutyで動かし、距離・時間・温度・安全入力を監視する。"""
 
     start_time = time.monotonic()
@@ -481,12 +675,27 @@ def run_motion_segment(
     while True:
         loop_start = time.monotonic()
         safety.raise_if_tripped()
+
+        if phase == "UP" and safety.upper_limit_event.is_set():
+            distance_from_zero = abs(tracker.position_m)
+            remaining_m = max(0.0, segment_distance_m - distance_from_zero)
+            values = confirm_upper_limit_and_stop(
+                vesc,
+                tracker,
+                safety,
+                logger,
+                values,
+                remaining_m,
+            )
+            return values, "UPPER_LIMIT"
+
         tracker.update()
 
         distance_from_zero = abs(tracker.position_m)
         if return_to_zero:
             remaining_m = distance_from_zero
             progress_m = max(0.0, start_distance_from_zero - remaining_m)
+            safety.check_upper_release_during_return(progress_m)
             if remaining_m > start_distance_from_zero + WRONG_DIRECTION_ALLOWANCE_M:
                 raise AutoControlError(
                     "復帰方向が逆です。初期位置から離れています: "
@@ -497,7 +706,11 @@ def run_motion_segment(
             remaining_m = max(0.0, segment_distance_m - progress_m)
 
         if remaining_m <= tolerance_m:
-            stop_and_apply_brake(vesc, safety.servo)
+            if return_to_zero and safety.upper_release_pending():
+                raise AutoControlError(
+                    "初期位置付近まで復帰しても上端スイッチが解除されません"
+                )
+            values = stop_and_apply_brake(vesc, safety.servo)
             logger.write(
                 values,
                 tracker,
@@ -511,7 +724,7 @@ def run_motion_segment(
                 f"[{phase}] 到着: 位置={tracker.position_m:.3f}m, "
                 f"残り={remaining_m:.3f}m"
             )
-            return values
+            return values, "DISTANCE_GOAL"
 
         if progress_m >= best_progress_m + STALL_PROGRESS_M:
             best_progress_m = progress_m
@@ -545,7 +758,7 @@ def run_motion_segment(
             progress_m,
             remaining_m,
             MIN_DUTY_PERCENT,
-            MAX_DUTY_PERCENT,
+            maximum_duty_percent,
             ACCELERATION_DISTANCE_M,
             DECELERATION_DISTANCE_M,
         )
@@ -634,9 +847,20 @@ def prompt_target_distance() -> float | None:
     print(f"目標距離          : {target_distance_m:.3f} m")
     print(f"目標差分          : 約{target_distance_m * counts_m:.0f} count")
     print(f"到着許容差        : {tolerance_m:.3f} m")
-    print(f"上昇Duty          : 最大{UP_DUTY_SIGN * MAX_DUTY_PERCENT:+.2f}%")
+    print(
+        f"上昇Duty          : 最大"
+        f"{UP_DUTY_SIGN * UP_MAX_DUTY_PERCENT:+.2f}%"
+    )
+    print(
+        f"復帰Duty          : 最大"
+        f"{RETURN_DUTY_SIGN * RETURN_MAX_DUTY_PERCENT:+.2f}%"
+    )
     print(f"加速/減速距離     : {ACCELERATION_DISTANCE_M:.2f} / {DECELERATION_DISTANCE_M:.2f} m")
     print(f"到着後待機        : {GOAL_WAIT_SECONDS:.1f} s")
+    print(
+        f"上端front         : {UPPER_LIMIT_CONFIRM_SECONDS:.1f}秒連続検知で自動復帰"
+    )
+    print("下端back          : 即時安全停止（自動復帰なし）")
     print("停止地点から起動時の相対0 mまで自動的に戻ります")
     print("重要: auto時はVESC ToolをUART、またはPPM Control TypeをOffにしてください")
     print("-" * 64)
@@ -724,8 +948,9 @@ def main() -> int:
             )
         )
         safety = SafetyMonitor(front, back, emergency, kill_output, servo)
-        front.when_pressed = lambda: safety.trip("FRONT_BUMPER")
-        back.when_pressed = lambda: safety.trip("BACK_BUMPER")
+        front.when_pressed = safety.handle_front_pressed
+        front.when_released = safety.handle_front_released
+        back.when_pressed = lambda: safety.trip("LOWER_LIMIT_BACK")
         emergency.when_activated = lambda: safety.trip("EMERGENCY")
 
         try:
@@ -788,32 +1013,44 @@ def main() -> int:
             print(f"エンコーダー生値: {baseline}（この値を相対0として使用）")
             print("自動上昇を開始します")
             safety.raise_if_tripped()
+            safety.set_mode("UP")
             kill_output.off()
 
-            last_values = run_motion_segment(
+            last_values, up_stop_reason = run_motion_segment(
                 "UP",
                 vesc,
                 tracker,
                 safety,
                 logger,
                 UP_DUTY_SIGN,
+                UP_MAX_DUTY_PERCENT,
                 target_distance_m,
                 tolerance_m,
                 False,
                 last_values,
             )
             stopped_position_m = abs(tracker.position_m)
-            print(
-                f"停止地点 {stopped_position_m:.3f}m で"
-                f"{GOAL_WAIT_SECONDS:.1f}秒待機します"
-            )
-            last_values = wait_at_goal(
-                vesc,
-                tracker,
-                safety,
-                logger,
-                last_values,
-            )
+            if up_stop_reason == "UPPER_LIMIT":
+                print(
+                    f"上端停止地点 {stopped_position_m:.3f}m から復帰します"
+                )
+            else:
+                safety.set_mode("NORMAL")
+                unexpected_inputs = safety.current_input_reasons()
+                if unexpected_inputs:
+                    safety.trip("+".join(unexpected_inputs))
+                    safety.raise_if_tripped()
+                print(
+                    f"停止地点 {stopped_position_m:.3f}m で"
+                    f"{GOAL_WAIT_SECONDS:.1f}秒待機します"
+                )
+                last_values = wait_at_goal(
+                    vesc,
+                    tracker,
+                    safety,
+                    logger,
+                    last_values,
+                )
 
             # 復路は要求距離ではなく、実際の停止地点から相対0まで戻す。
             return_distance_m = abs(tracker.position_m)
@@ -823,15 +1060,22 @@ def main() -> int:
                 POSITION_TOLERANCE_RATIO,
             )
             logger.tolerance_m = return_tolerance_m
+            if up_stop_reason == "UPPER_LIMIT":
+                safety.prepare_return_from_upper()
+            else:
+                safety.set_mode("RETURN")
             release_brake(servo)
+            safety.raise_if_tripped()
+            kill_output.off()
             print(f"初期位置へ復帰します。復帰距離={return_distance_m:.3f}m")
-            last_values = run_motion_segment(
+            last_values, _ = run_motion_segment(
                 "RETURN",
                 vesc,
                 tracker,
                 safety,
                 logger,
                 RETURN_DUTY_SIGN,
+                RETURN_MAX_DUTY_PERCENT,
                 return_distance_m,
                 return_tolerance_m,
                 True,

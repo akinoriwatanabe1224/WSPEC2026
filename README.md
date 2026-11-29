@@ -105,8 +105,8 @@ VESCのADC2 Kill入力はBCM GPIO21（物理ピン40）から制御します。V
 | EM入力 | 12 | 32 | 通常HIGH、非常停止LOW |
 | ブレーキサーボ | 13 | 33 | 110°解除、0°作動 |
 | VESC Kill | 21 | 40 | HIGH停止、LOW許可 |
-| 前バンパー | 23 | 16 | 押下HIGH |
-| 後バンパー | 24 | 18 | 押下HIGH |
+| front／上端 | 23 | 16 | 押下HIGH |
+| back／下端 | 24 | 18 | 押下HIGH |
 
 入力とKill出力の単体試験では、スイッチを離すとKillもLOWへ戻ります。テスト終了時はKill HIGHにして終了します。
 
@@ -139,17 +139,28 @@ python3 main_auto.py
 
 Dutyは加速距離で増加し、中央で最大Dutyを維持し、減速距離で低下します。目標距離が短い場合は最大Dutyへ到達しない三角形状になります。到着後はブレーキを掛けて5秒待ち、要求距離ではなく実際に停止した位置から開始時の相対0 mへ戻ります。
 
+上昇到着時、復帰到着時、温度一時停止時は、最初にDuty 0%を送信します。VESCテレメトリの`duty_now`が±0.5%以内になったことを確認し、0.5秒待ってから機械ブレーキを0°へ動かします。2秒以内にDuty 0を確認できない場合は重大異常としてKill HIGHにします。EM・back、および上昇中以外のfrontは、通信状態にかかわらず止める必要があるため、Kill HIGHとブレーキを即時作動させます。
+
+auto上昇中のfront（GPIO23）は上端検知として扱います。検知したら直ちにDuty 0へ移行し、Duty 0確認後にブレーキを掛けます。frontが連続5秒作動した場合は正常な折り返し条件として、実際の停止地点から起動時の相対0 mへ復帰します。5秒以内に解除された場合は誤検知または接触不良として停止を維持します。
+
+上端からの復帰開始時はfrontが押されたままでも動き出せます。一度frontが解除された後の再検知は通常の安全停止です。10秒または0.30 m復帰してもfrontが解除されない場合は、スイッチ故障として安全停止します。back（GPIO24）は下端検知として常に即時安全停止し、backからの自動復帰は行いません。
+
 主要な調整値は`main_auto.py`の先頭にまとめています。
 
-- `MAX_DUTY_PERCENT`: 最大Duty。初期値5%。参考ZIPは40%
+- `UP_MAX_DUTY_PERCENT`: 上昇時の最大Duty。初期値5%
+- `RETURN_MAX_DUTY_PERCENT`: 復帰時の最大Duty。初期値5%
+- `MIN_DUTY_PERCENT`: 上昇・復帰で共通の最小Duty
 - `MIN_DUTY_PERCENT`: 動き始めに使用する最小Duty
 - `ACCELERATION_DISTANCE_M` / `DECELERATION_DISTANCE_M`: 加速・減速距離
 - `MAX_POSITION_TOLERANCE_M`: 最大到着許容差。初期値0.50 m
 - `TIME_SAFETY_FACTOR`: 推定時間の安全率。初期値1.5
 - `MOTOR_TEMPERATURE_PAUSE_C`: 70℃で一時停止
 - `MOTOR_TEMPERATURE_RESUME_C`: 60℃で運転再開
+- `UPPER_LIMIT_CONFIRM_SECONDS`: 上端の連続検知時間。初期値5秒
+- `UPPER_LIMIT_RELEASE_TIMEOUT_SECONDS`: 復帰後に上端解除を待つ上限。初期値10秒
+- `UPPER_LIMIT_RELEASE_MAX_DISTANCE_M`: 上端解除までの最大復帰距離。初期値0.30 m
 
-EM・バンパー、エンコーダー異常値、VESC通信エラー、VESC fault、制限時間超過、プログラム例外では、理由をターミナルとCSVへ記録してKill HIGH・ブレーキ0°にします。重大異常後はプロセスをすぐ終了せず、オペレーターが確認して`Ctrl+C`を押すまで停止出力を保持します。
+EM・back、上昇中以外のfront、エンコーダー異常値、VESC通信エラー、VESC fault、制限時間超過、プログラム例外では、理由をターミナルとCSVへ記録してKill HIGH・ブレーキ0°にします。重大異常後はプロセスをすぐ終了せず、オペレーターが確認して`Ctrl+C`を押すまで停止出力を保持します。
 
 ## tmuxでの実行
 

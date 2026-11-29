@@ -1,0 +1,9 @@
+#Auto
+tmux new -s select_auto
+cd ~/SELECT4
+python3 main_auto.py
+
+#Manual
+tmux new -s select_manual
+cd ~/SELECT4
+python3 main_manual.py
