@@ -143,6 +143,8 @@ Dutyは加速距離で増加し、中央で最大Dutyを維持し、減速距離
 
 auto上昇中のfront（GPIO23）は上端検知として扱います。検知したら直ちにDuty 0へ移行し、Duty 0確認後にブレーキを掛けます。frontが連続5秒作動した場合は正常な折り返し条件として、実際の停止地点から起動時の相対0 mへ復帰します。5秒以内に解除された場合は誤検知または接触不良として停止を維持します。
 
+main、manual、autoは起動直後のfront/backノイズを停止履歴として残さないよう、初期値3秒後にバンパー監視を開始します。この3秒間は運転を許可せず、Kill HIGH・ブレーキ0°を維持します。EMは待たずに起動直後から監視します。3秒経過時点でfrontまたはbackが押されていれば、その状態は有効な安全入力として停止します。
+
 上端からの復帰開始時はfrontが押されたままでも動き出せます。一度frontが解除された後の再検知は通常の安全停止です。10秒または0.30 m復帰してもfrontが解除されない場合は、スイッチ故障として安全停止します。back（GPIO24）は下端検知として常に即時安全停止し、backからの自動復帰は行いません。
 
 主要な調整値は`main_auto.py`の先頭にまとめています。
@@ -157,6 +159,7 @@ auto上昇中のfront（GPIO23）は上端検知として扱います。検知�
 - `MOTOR_TEMPERATURE_PAUSE_C`: 70℃で一時停止
 - `MOTOR_TEMPERATURE_RESUME_C`: 60℃で運転再開
 - `UPPER_LIMIT_CONFIRM_SECONDS`: 上端の連続検知時間。初期値5秒
+- `BUMPER_STARTUP_DELAY_SECONDS`: 起動後にバンパー監視を始めるまでの時間。初期値3秒
 - `UPPER_LIMIT_RELEASE_TIMEOUT_SECONDS`: 復帰後に上端解除を待つ上限。初期値10秒
 - `UPPER_LIMIT_RELEASE_MAX_DISTANCE_M`: 上端解除までの最大復帰距離。初期値0.30 m
 

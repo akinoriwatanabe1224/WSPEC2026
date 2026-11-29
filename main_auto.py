@@ -99,6 +99,7 @@ DUTY_ZERO_CONFIRM_TIMEOUT_SECONDS = 2.0
 
 # 入力と記録周期。
 INPUT_BOUNCE_SECONDS = 0.05
+BUMPER_STARTUP_DELAY_SECONDS = 3.0
 UPPER_LIMIT_CONFIRM_SECONDS = 5.0
 UPPER_LIMIT_RELEASE_TIMEOUT_SECONDS = 10.0
 UPPER_LIMIT_RELEASE_MAX_DISTANCE_M = 0.30
@@ -444,6 +445,21 @@ def validate_settings() -> None:
         raise ValueError("想定速度は正、時間安全率は1以上にしてください")
     if CONTROL_RATE_HZ <= 0 or MAX_VALID_ENCODER_SPEED_M_S <= 0:
         raise ValueError("制御周期とエンコーダー最大速度は正にしてください")
+    if BUMPER_STARTUP_DELAY_SECONDS < 0:
+        raise ValueError("バンパー監視開始待ち時間は0以上にしてください")
+
+
+def wait_before_bumper_monitoring(safety: SafetyMonitor) -> None:
+    """Kill・ブレーキを維持し、EMだけ監視して起動ノイズを待つ。"""
+
+    print(
+        f"バンパー監視は{BUMPER_STARTUP_DELAY_SECONDS:.1f}秒後に開始します。"
+        "待機中はKill HIGH・ブレーキ0°です"
+    )
+    deadline = time.monotonic() + BUMPER_STARTUP_DELAY_SECONDS
+    while time.monotonic() < deadline:
+        safety.raise_if_tripped()
+        time.sleep(0.05)
 
 
 def release_brake(servo: AngularServo) -> None:
@@ -960,12 +976,19 @@ def main() -> int:
             )
         )
         safety = SafetyMonitor(front, back, emergency, kill_output, servo)
-        front.when_pressed = safety.handle_front_pressed
-        front.when_released = safety.handle_front_released
-        back.when_pressed = lambda: safety.trip("LOWER_LIMIT_BACK")
+        # EMは起動直後から監視し、front/backだけ監視開始を遅らせる。
         emergency.when_activated = lambda: safety.trip("EMERGENCY")
 
         try:
+            if emergency.is_active:
+                safety.trip("EMERGENCY")
+                safety.raise_if_tripped()
+
+            wait_before_bumper_monitoring(safety)
+            front.when_pressed = safety.handle_front_pressed
+            front.when_released = safety.handle_front_released
+            back.when_pressed = lambda: safety.trip("LOWER_LIMIT_BACK")
+
             initial_reasons = safety.current_input_reasons()
             if initial_reasons:
                 safety.trip("+".join(initial_reasons))

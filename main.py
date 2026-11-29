@@ -65,6 +65,7 @@ BRAKE_SERVO_MOVE_SECONDS = 1.0
 
 # Front/back bumpers are NO contacts: normal LOW, pressed HIGH.
 BUMPER_BOUNCE_SECONDS = 0.05
+BUMPER_STARTUP_DELAY_SECONDS = 3.0
 
 # Emergency input uses the external 5 V divider and NC contact:
 # normal HIGH, emergency press or wire break LOW.
@@ -155,6 +156,23 @@ def safety_inputs(front: Button, back: Button, emergency: DigitalInputDevice) ->
     if back.is_pressed:
         reasons.append("BACK_BUMPER")
     return reasons
+
+
+def wait_before_bumper_monitoring(
+    emergency: DigitalInputDevice,
+) -> list[str]:
+    """Killとブレーキを維持し、EMだけ監視しながら起動ノイズを待つ。"""
+
+    print(
+        f"Bumper monitoring starts after "
+        f"{BUMPER_STARTUP_DELAY_SECONDS:.1f} seconds"
+    )
+    deadline = time.monotonic() + BUMPER_STARTUP_DELAY_SECONDS
+    while time.monotonic() < deadline:
+        if emergency.is_active:
+            return ["EMERGENCY"]
+        time.sleep(0.05)
+    return []
 
 
 def apply_stop(kill_output: DigitalOutputDevice, servo: AngularServo) -> None:
@@ -277,7 +295,10 @@ def main() -> int:
         previous_encoder_time = time.monotonic()
         counts_per_revolution = ENCODER_PPR * ENCODER_QUADRATURE
 
-        initial_reasons = safety_inputs(front, back, emergency)
+        # 起動ノイズを停止履歴として残さない。待機中はKill HIGH・ブレーキ0°。
+        initial_reasons = wait_before_bumper_monitoring(emergency)
+        if not initial_reasons:
+            initial_reasons = safety_inputs(front, back, emergency)
         safety_latched = bool(initial_reasons)
         safety_reason = "+".join(initial_reasons)
         if safety_latched:
