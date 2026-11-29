@@ -187,3 +187,37 @@ python3 main_manual.py
 ```
 
 tmuxが継続できるのはSSH切断時だけです。ラズパイの電源断、OS停止、プログラム異常終了を継続させる機能ではありません。
+
+## VESCとUSBメモリを同時に接続する場合
+
+USBハブの2ポートへVESCとUSBメモリを接続できます。ただし、Linux上での扱いは異なります。
+
+- VESC：`/dev/serial/by-id/...`または`/dev/ttyACM0`などのUSBシリアル
+- USBメモリ：`/media/select/ラベル名`などへマウントされる保存装置
+
+`main_auto.py`、`main_manual.py`、`main.py`では両方を別々に自動検出します。VESCは接続順で番号が変わりにくい`/dev/serial/by-id`を優先し、USBメモリには自動的に`log`フォルダを作ります。
+
+接続状態は次のコマンドで確認できます。
+
+```bash
+ls -l /dev/serial/by-id/
+lsblk -o NAME,TRAN,FSTYPE,LABEL,UUID,MOUNTPOINTS
+python3 main_auto.py --list-ports
+```
+
+通常は指定なしで実行できます。
+
+```bash
+python3 main_auto.py
+python3 main_manual.py
+```
+
+自動検出できない場合だけ、VESCとUSBメモリを別々に指定します。
+
+```bash
+python3 main_auto.py \
+  --port /dev/serial/by-id/usb-STMicroelectronics_... \
+  --usb-root /media/select/USB_LABEL
+```
+
+VESCらしいシリアルが複数見つかった場合や、識別できない`ttyACM`/`ttyUSB`が複数ある場合は、誤接続を避けるため自動選択せず候補を表示して停止します。

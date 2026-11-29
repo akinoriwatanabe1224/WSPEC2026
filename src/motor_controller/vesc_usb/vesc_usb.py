@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import glob
 import math
+import os
 import struct
 import time
 from dataclasses import dataclass
@@ -139,7 +140,7 @@ class VescImuData:
 class VescUsb:
     def __init__(
         self,
-        port: str = "/dev/ttyACM0",
+        port: str = "auto",
         baudrate: int = 115200,
         timeout: float = 0.3,
     ) -> None:
@@ -555,41 +556,68 @@ def list_serial_ports() -> list[str]:
 
 
 def resolve_port(port: str) -> str:
-    """
-    port='auto' の場合は /dev/serial/by-id, /dev/ttyACM*, /dev/ttyUSB* の順で候補を選ぶ。
-    VESC以外のUSBシリアルも混ざる場合は、明示的に --port で指定すること。
+    """VESCのUSBシリアルを、接続順に依存しない名前から解決する。
+
+    ``/dev/serial/by-id``でVESCらしい機器が1台見つかれば、その安定名を
+    使用する。識別できないシリアル機器が複数ある場合は、誤った機器へ
+    接続しないよう自動選択せずエラーにする。
     """
     if port != "auto":
         return port
 
-    candidates: list[str] = []
-
-    patterns: Iterable[str] = (
+    preferred_patterns: Iterable[str] = (
         "/dev/serial/by-id/*VESC*",
         "/dev/serial/by-id/*vesc*",
+        "/dev/serial/by-id/*Vedder*",
         "/dev/serial/by-id/*STMicroelectronics*",
         "/dev/serial/by-id/*STMicro*",
+        "/dev/serial/by-id/*STM32*",
+    )
+    fallback_patterns: Iterable[str] = (
         "/dev/ttyACM*",
         "/dev/ttyUSB*",
     )
 
-    for pattern in patterns:
-        candidates.extend(sorted(glob.glob(pattern)))
+    def collect(patterns: Iterable[str]) -> list[str]:
+        """同じ実デバイスを指す別名を除き、候補を順序付きで返す。"""
 
-    # 重複削除しつつ順序維持
-    seen = set()
-    unique = []
-    for c in candidates:
-        if c not in seen:
-            unique.append(c)
-            seen.add(c)
+        candidates: list[str] = []
+        for pattern in patterns:
+            candidates.extend(sorted(glob.glob(pattern)))
 
-    if not unique:
-        raise FileNotFoundError(
-            "No USB serial port found. Try --list-ports or specify --port /dev/ttyACM0"
+        unique: list[str] = []
+        seen_targets: set[str] = set()
+        for candidate in candidates:
+            target = os.path.realpath(candidate)
+            if target not in seen_targets:
+                unique.append(candidate)
+                seen_targets.add(target)
+        return unique
+
+    preferred = collect(preferred_patterns)
+    if len(preferred) == 1:
+        return preferred[0]
+    if len(preferred) > 1:
+        choices = "\n  ".join(preferred)
+        raise RuntimeError(
+            "VESCらしいUSBシリアルが複数あります。"
+            "--portで1台を指定してください:\n  " + choices
         )
 
-    return unique[0]
+    fallback = collect(fallback_patterns)
+    if not fallback:
+        raise FileNotFoundError(
+            "VESCのUSBシリアルが見つかりません。--list-portsで確認するか、"
+            "--port /dev/serial/by-id/... を指定してください"
+        )
+    if len(fallback) > 1:
+        choices = "\n  ".join(fallback)
+        raise RuntimeError(
+            "USBシリアル候補が複数あり、VESCを特定できません。"
+            "--portで指定してください:\n  " + choices
+        )
+
+    return fallback[0]
 
 
 # 既存コードとの互換用エイリアス。from vesc_usb import VescUart でも動く。

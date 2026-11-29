@@ -25,7 +25,7 @@ def main():
         description="Read VESC voltage, current, RPM and IMU data via USB CDC serial"
     )
 
-    parser.add_argument("--port", default="/dev/ttyACM0", help="例: /dev/ttyACM0, /dev/serial/by-id/..., auto")
+    parser.add_argument("--port", default="auto", help="例: auto, /dev/serial/by-id/..., /dev/ttyACM0")
     parser.add_argument("--baud", type=int, default=115200, help="USB CDCでは実質重要でないがpyserial用に指定")
     parser.add_argument("--hz", type=float, default=20.0)
     parser.add_argument("--timeout", type=float, default=0.3)

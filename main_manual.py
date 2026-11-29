@@ -25,6 +25,8 @@ MOTOR_POLE_PAIRS = 7.0
 ENCODER_PPR = 5120
 ENCODER_QUADRATURE = 4
 LOG_RATE_HZ = 20.0
+VESC_SERIAL_PORT = "auto"
+USB_MEMORY_ROOT = None
 
 # =============================================================================
 
@@ -43,6 +45,8 @@ def main() -> int:
     manual_program.ENCODER_PPR = ENCODER_PPR
     manual_program.ENCODER_QUADRATURE = ENCODER_QUADRATURE
     manual_program.MAIN_LOOP_RATE_HZ = LOG_RATE_HZ
+    manual_program.DEFAULT_VESC_SERIAL_PORT = VESC_SERIAL_PORT
+    manual_program.DEFAULT_USB_MEMORY_ROOT = USB_MEMORY_ROOT
     return manual_program.main()
 
 

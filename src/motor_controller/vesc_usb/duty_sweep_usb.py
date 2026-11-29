@@ -93,7 +93,7 @@ def main() -> None:
     global vesc
 
     parser = argparse.ArgumentParser(description="VESC duty sweep via USB CDC serial")
-    parser.add_argument("--port", default="/dev/ttyACM0", help="例: /dev/ttyACM0, /dev/serial/by-id/..., auto")
+    parser.add_argument("--port", default="auto", help="例: auto, /dev/serial/by-id/..., /dev/ttyACM0")
     parser.add_argument("--baud", type=int, default=115200, help="USB CDCでは実質重要でないがpyserial用に指定")
     parser.add_argument("--timeout", type=float, default=0.3)
     parser.add_argument("--list-ports", action="store_true")

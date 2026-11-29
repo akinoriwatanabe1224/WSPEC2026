@@ -81,6 +81,10 @@ ENCODER_QUADRATURE = 4
 MAIN_LOOP_RATE_HZ = 20.0
 USB_SYNC_INTERVAL_SECONDS = 5.0
 
+# VESCはUSBシリアル、ログは別のUSBメモリとして個別に自動検出する。
+DEFAULT_VESC_SERIAL_PORT = "auto"
+DEFAULT_USB_MEMORY_ROOT = None
+
 # ---------------------------------------------------------------------------
 
 
@@ -106,7 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--usb-root",
-        default=None,
+        default=DEFAULT_USB_MEMORY_ROOT,
         help="mounted USB memory path; automatically detected when omitted",
     )
     parser.add_argument(
@@ -114,7 +118,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="optional log filename note; prompted for when omitted",
     )
-    parser.add_argument("--port", default="auto", help="VESC USB serial port")
+    parser.add_argument(
+        "--port",
+        default=DEFAULT_VESC_SERIAL_PORT,
+        help="VESC USB serial port",
+    )
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--timeout", type=float, default=0.3)
     parser.add_argument("--hz", type=float, default=MAIN_LOOP_RATE_HZ)
@@ -281,6 +289,7 @@ def main() -> int:
 
         print("SELECT4 main started")
         print(f"VESC port : {vesc.port}")
+        print(f"USB memory: {log_path.parent.parent}")
         print(f"CSV file  : {log_path}")
         print(f"Log rate  : {args.hz:g} Hz")
         print("Safety stop is latched; restart after checking the cause")

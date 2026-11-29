@@ -106,6 +106,10 @@ CONTROL_RATE_HZ = 20.0
 USB_SYNC_INTERVAL_SECONDS = 5.0
 MOTOR_POLE_PAIRS = 7.0
 
+# VESCはUSBシリアル、ログは別のUSBメモリとして個別に自動検出する。
+DEFAULT_VESC_SERIAL_PORT = "auto"
+DEFAULT_USB_MEMORY_ROOT = None
+
 # =============================================================================
 
 
@@ -404,9 +408,17 @@ def build_parser() -> argparse.ArgumentParser:
     """USBメモリとVESC接続に関する起動引数を作る。"""
 
     parser = argparse.ArgumentParser(description="SELECT4 自動昇降・自動復帰")
-    parser.add_argument("--usb-root", default=None, help="USBメモリのマウント先")
+    parser.add_argument(
+        "--usb-root",
+        default=DEFAULT_USB_MEMORY_ROOT,
+        help="USBメモリのマウント先",
+    )
     parser.add_argument("--suffix", default=None, help="CSVファイル名の追記文字")
-    parser.add_argument("--port", default="auto", help="VESC USBシリアルポート")
+    parser.add_argument(
+        "--port",
+        default=DEFAULT_VESC_SERIAL_PORT,
+        help="VESC USBシリアルポート",
+    )
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--timeout", type=float, default=0.3)
     parser.add_argument("--list-ports", action="store_true")
@@ -1010,6 +1022,8 @@ def main() -> int:
             )
 
             print(f"CSV保存先: {log_path}")
+            print(f"USBメモリ: {log_path.parent.parent}")
+            print(f"VESCシリアル: {vesc.port}")
             print(f"エンコーダー生値: {baseline}（この値を相対0として使用）")
             print("自動上昇を開始します")
             safety.raise_if_tripped()
