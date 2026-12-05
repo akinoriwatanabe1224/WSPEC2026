@@ -137,7 +137,7 @@ python3 main_auto.py
 
 駆動輪直径30 mm、エンコーダー5120 PPR、4逓倍、駆動輪との比率1対1として、約217299.5 count/mで距離を計算します。LS7366Rの生値はゼロにせず、開始時の安定値から差分を積算します。
 
-Dutyは加速距離で増加し、中央で最大Dutyを維持し、減速距離で低下します。目標距離が短い場合は最大Dutyへ到達しない三角形状になります。到着後はブレーキを掛けて5秒待ち、要求距離ではなく実際に停止した位置から開始時の相対0 mへ戻ります。
+始動中は距離がまだ増えないため、Dutyを時間基準で2%から7%へ1秒かけて上げます。5 mm移動した後は距離基準の台形制御へ切り替わり、加速距離で最大10%まで増加し、減速距離で7%まで低下します。目標距離が短い場合は最大Dutyへ到達しない三角形状になります。到着後はブレーキを掛けて5秒待ち、要求距離ではなく実際に停止した位置から開始時の相対0 mへ戻ります。
 
 上昇到着時、復帰到着時、温度一時停止時は、最初にDuty 0%を送信します。VESCテレメトリの`duty_now`が±0.5%以内になったことを確認し、0.5秒待ってから機械ブレーキを0°へ動かします。2秒以内にDuty 0を確認できない場合は重大異常としてKill HIGHにします。EMは即時に、backおよび上昇中以外のfrontは0.5秒連続確認後に、通信状態にかかわらずKill HIGHとブレーキを作動させます。
 
@@ -149,10 +149,12 @@ main、manual、autoは起動直後のfront/backノイズを停止履歴とし�
 
 主要な調整値は`main_auto.py`の先頭にまとめています。
 
-- `UP_MAX_DUTY_PERCENT`: 上昇時の最大Duty。初期値5%
-- `RETURN_MAX_DUTY_PERCENT`: 復帰時の最大Duty。初期値5%
-- `MIN_DUTY_PERCENT`: 上昇・復帰で共通の最小Duty
-- `MIN_DUTY_PERCENT`: 動き始めに使用する最小Duty
+- `UP_MAX_DUTY_PERCENT`: 上昇時の最大Duty。初期値10%
+- `RETURN_MAX_DUTY_PERCENT`: 復帰時の最大Duty。初期値10%
+- `STARTUP_INITIAL_DUTY_PERCENT`: 始動ランプ開始Duty。初期値2%
+- `MOVING_MIN_DUTY_PERCENT`: 動き始めた後の最低Duty。初期値7%
+- `STARTUP_RAMP_SECONDS`: 始動Dutyを2%から7%へ上げる時間。初期値1秒
+- `STARTUP_EXIT_DISTANCE_M`: 距離台形制御へ切り替える移動量。初期値0.005 m
 - `ACCELERATION_DISTANCE_M` / `DECELERATION_DISTANCE_M`: 加速・減速距離
 - `MAX_POSITION_TOLERANCE_M`: 最大到着許容差。初期値0.50 m
 - `TIME_SAFETY_FACTOR`: 推定時間の安全率。初期値1.5

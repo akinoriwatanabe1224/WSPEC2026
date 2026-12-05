@@ -19,7 +19,7 @@ from src.control.motion import (
     counts_per_meter,
     distance_from_counts,
     effective_tolerance_m,
-    trapezoid_duty_magnitude,
+    startup_trapezoid_duty_magnitude,
 )
 from src.encoder.encoder import Encoder
 from src.motor_controller.vesc_usb.log_vesc_usb import (
@@ -49,12 +49,18 @@ DRIVE_WHEEL_DIAMETER_M = 0.030
 ENCODER_PPR = Encoder.DEFAULT_PPR
 ENCODER_QUADRATURE = 4
 
-# Duty設定。上昇と復帰を別々に調整できる。参考ZIPの最大値は40%。
-UP_MAX_DUTY_PERCENT = 30.0
-RETURN_MAX_DUTY_PERCENT = 20.0
-MIN_DUTY_PERCENT = 2.0
+# Duty設定。上昇と復帰の最大値は別々に調整できる。
+UP_MAX_DUTY_PERCENT = 10.0
+RETURN_MAX_DUTY_PERCENT = 10.0
 UP_DUTY_SIGN = -1.0
 RETURN_DUTY_SIGN = 1.0
+
+# 静止中は距離が増えないため、時間基準で2%から7%へ上げる。
+# 過去ログでは約6.6～6.9%で動き始めたため、走行中の最低値を7%とする。
+STARTUP_INITIAL_DUTY_PERCENT = 2.0
+MOVING_MIN_DUTY_PERCENT = 7.0
+STARTUP_RAMP_SECONDS = 1.0
+STARTUP_EXIT_DISTANCE_M = 0.005
 
 # 加速距離と減速距離は全体距離とは別。十分長いときだけ中間が最大Dutyになる。
 ACCELERATION_DISTANCE_M = 0.50
@@ -500,10 +506,24 @@ def build_parser() -> argparse.ArgumentParser:
 def validate_settings() -> None:
     """上部の機体パラメーターに危険な矛盾がないか起動前に確認する。"""
 
-    if not 0 < MIN_DUTY_PERCENT <= UP_MAX_DUTY_PERCENT <= 100:
-        raise ValueError("上昇側のMIN/MAX Duty設定が不正です")
-    if not 0 < MIN_DUTY_PERCENT <= RETURN_MAX_DUTY_PERCENT <= 100:
-        raise ValueError("復帰側のMIN/MAX Duty設定が不正です")
+    if not (
+        0
+        < STARTUP_INITIAL_DUTY_PERCENT
+        <= MOVING_MIN_DUTY_PERCENT
+        <= UP_MAX_DUTY_PERCENT
+        <= 100
+    ):
+        raise ValueError("上昇側の始動/走行/MAX Duty設定が不正です")
+    if not (
+        0
+        < STARTUP_INITIAL_DUTY_PERCENT
+        <= MOVING_MIN_DUTY_PERCENT
+        <= RETURN_MAX_DUTY_PERCENT
+        <= 100
+    ):
+        raise ValueError("復帰側の始動/走行/MAX Duty設定が不正です")
+    if STARTUP_RAMP_SECONDS < 0 or STARTUP_EXIT_DISTANCE_M < 0:
+        raise ValueError("始動ランプ時間と始動完了距離は0以上にしてください")
     if UP_DUTY_SIGN not in (-1.0, 1.0) or RETURN_DUTY_SIGN != -UP_DUTY_SIGN:
         raise ValueError("上昇Dutyと復帰Dutyは逆符号にしてください")
     if ACCELERATION_DISTANCE_M < 0 or DECELERATION_DISTANCE_M < 0:
@@ -864,11 +884,15 @@ def run_motion_segment(
             # 冷却待機時間を停止判定へ含めず、再開直後の誤検知も防ぐ。
             last_progress_time = time.monotonic()
 
-        duty_magnitude = trapezoid_duty_magnitude(
+        duty_magnitude = startup_trapezoid_duty_magnitude(
             progress_m,
             remaining_m,
-            MIN_DUTY_PERCENT,
+            active_seconds,
+            STARTUP_INITIAL_DUTY_PERCENT,
+            MOVING_MIN_DUTY_PERCENT,
             maximum_duty_percent,
+            STARTUP_RAMP_SECONDS,
+            STARTUP_EXIT_DISTANCE_M,
             ACCELERATION_DISTANCE_M,
             DECELERATION_DISTANCE_M,
         )
@@ -964,6 +988,15 @@ def prompt_target_distance() -> float | None:
     print(
         f"復帰Duty          : 最大"
         f"{RETURN_DUTY_SIGN * RETURN_MAX_DUTY_PERCENT:+.2f}%"
+    )
+    print(
+        "始動Duty          : "
+        f"{STARTUP_INITIAL_DUTY_PERCENT:.2f}% → "
+        f"{MOVING_MIN_DUTY_PERCENT:.2f}% / {STARTUP_RAMP_SECONDS:.1f} s"
+    )
+    print(
+        "始動完了判定      : "
+        f"{STARTUP_EXIT_DISTANCE_M * 1000:.1f} mm移動後に距離台形制御へ移行"
     )
     print(f"加速/減速距離     : {ACCELERATION_DISTANCE_M:.2f} / {DECELERATION_DISTANCE_M:.2f} m")
     print(f"到着後待機        : {GOAL_WAIT_SECONDS:.1f} s")

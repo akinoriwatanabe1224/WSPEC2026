@@ -77,3 +77,54 @@ def trapezoid_duty_magnitude(
         maximum_duty_percent - minimum_duty_percent
     ) * profile
 
+
+def startup_trapezoid_duty_magnitude(
+    progress_m: float,
+    remaining_m: float,
+    active_seconds: float,
+    startup_initial_duty_percent: float,
+    moving_minimum_duty_percent: float,
+    maximum_duty_percent: float,
+    startup_ramp_seconds: float,
+    startup_exit_distance_m: float,
+    acceleration_distance_m: float,
+    deceleration_distance_m: float,
+) -> float:
+    """停止状態を抜けるまでは時間、その後は距離でDutyを決める。
+
+    距離だけで加速すると、静止摩擦を超えないDutyでは位置が変化せず、
+    Dutyも増えない。そこで始動中は時間基準でDutyを上げ、所定の距離を
+    動いた後に通常の台形Dutyへ切り替える。
+    """
+
+    if not (
+        0
+        <= startup_initial_duty_percent
+        <= moving_minimum_duty_percent
+        <= maximum_duty_percent
+        <= 100
+    ):
+        raise ValueError("invalid startup/moving duty setting")
+    if startup_ramp_seconds < 0 or startup_exit_distance_m < 0:
+        raise ValueError("startup ramp settings must not be negative")
+
+    progress_m = max(0.0, progress_m)
+    if progress_m < startup_exit_distance_m:
+        ramp_factor = (
+            min(1.0, max(0.0, active_seconds) / startup_ramp_seconds)
+            if startup_ramp_seconds > 0
+            else 1.0
+        )
+        return startup_initial_duty_percent + (
+            moving_minimum_duty_percent - startup_initial_duty_percent
+        ) * ramp_factor
+
+    return trapezoid_duty_magnitude(
+        progress_m,
+        remaining_m,
+        moving_minimum_duty_percent,
+        maximum_duty_percent,
+        acceleration_distance_m,
+        deceleration_distance_m,
+    )
+
