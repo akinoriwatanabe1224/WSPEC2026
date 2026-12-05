@@ -1,0 +1,14 @@
+[Unit]
+Description=pigpio daemon for stable GPIO PWM
+After=local-fs.target
+
+[Service]
+Type=forking
+PIDFile=/run/pigpio.pid
+ExecStart=/usr/local/bin/pigpiod -t 0 -l
+ExecStop=/bin/kill -TERM $MAINPID
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

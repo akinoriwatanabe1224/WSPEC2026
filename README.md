@@ -1,5 +1,41 @@
 # SELECT4
 
+## pigpioによるサーボPWM安定化
+
+`main.py`、`main_auto.py`、`main_manual.py`は起動時にpigpioへ接続し、
+GPIO13のブレーキサーボを安定したPWMで制御します。pigpioへ接続できない場合は、
+ソフトウェアPWMへ切り替えずエラー停止します。`main_manual.py`は内部で`main.py`を
+呼ぶため、同じ設定が適用されます。
+
+Raspberry Pi OS Trixieではpigpiodをソースからインストールした後、リポジトリにある
+systemd設定を次のように登録します。現在手動起動中のpigpiodは再起動で終了するため、
+登録後にRaspberry Piを再起動する方法が確実です。
+
+```bash
+cd ~/SELECT4
+sudo install -m 0644 systemd/pigpiod.service /etc/systemd/system/pigpiod.service
+sudo systemctl daemon-reload
+sudo systemctl enable pigpiod
+sudo reboot
+```
+
+再起動後に次を確認します。
+
+```bash
+systemctl is-enabled pigpiod
+systemctl is-active pigpiod
+systemctl status pigpiod --no-pager
+```
+
+`enabled`、`active`と表示されれば、環境変数の指定なしで起動できます。
+
+```bash
+cd ~/SELECT4
+python3 main.py
+python3 main_auto.py
+python3 main_manual.py
+```
+
 ## Counter Click（LS7366R）配線
 
 GPIO番号はすべてBCM番号です。`wspec2026.kicad_sch`で確認した接続は次のとおりです。

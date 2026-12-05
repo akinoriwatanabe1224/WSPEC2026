@@ -47,6 +47,7 @@ from config import (
     VESC_KILL_GPIO,
 )
 from src.encoder.encoder import Encoder
+from src.gpio_factory import configure_gpiozero_for_pigpio
 from src.motor_controller.vesc_usb.log_vesc_usb import (
     CSV_HEADER,
     IMU_MASK,
@@ -264,6 +265,10 @@ def main() -> int:
     sample_period = 1.0 / args.hz
 
     with ExitStack() as stack:
+        # ソフトウェアPWMによるサーボのぴくつきを避けるためpigpioを使う。
+        gpio_factory = configure_gpiozero_for_pigpio()
+        stack.callback(gpio_factory.close)
+
         # Assert stop before opening USB, prompting for a filename, or starting
         # the encoder. This prevents PPM operation during initialization.
         kill_output = stack.enter_context(

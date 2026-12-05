@@ -58,6 +58,7 @@ from src.control.motion import (
     time_ramp_duty_magnitude,
 )
 from src.encoder.encoder import Encoder
+from src.gpio_factory import configure_gpiozero_for_pigpio
 from src.motor_controller.vesc_usb.log_vesc_usb import (
     CSV_HEADER,
     get_value,
@@ -1273,6 +1274,10 @@ def main() -> int:
     last_values: Any = None
 
     with ExitStack() as stack:
+        # ソフトウェアPWMによるサーボのぴくつきを避けるためpigpioを使う。
+        gpio_factory = configure_gpiozero_for_pigpio()
+        stack.callback(gpio_factory.close)
+
         # すべての初期化が終わるまではKill HIGH・ブレーキ作動から始める。
         kill_output = stack.enter_context(
             DigitalOutputDevice(
