@@ -1,7 +1,12 @@
+tmux ls
+
 #Auto
 tmux new -s select_auto
 cd ~/SELECT4
 python3 main_auto.py
+
+#reconnect
+tmux attach -t select_auto
 
 #Manual
 tmux new -s select_manual
