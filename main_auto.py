@@ -18,6 +18,8 @@ from gpiozero import AngularServo, Button, DigitalInputDevice, DigitalOutputDevi
 from src.control.motion import (
     counts_per_meter,
     distance_from_counts,
+    encoder_delta_limit_counts,
+    encoder_speed_m_s,
     effective_tolerance_m,
     startup_trapezoid_duty_magnitude,
 )
@@ -82,8 +84,9 @@ ESTIMATED_SPEED_M_S = 0.10
 TIME_SAFETY_FACTOR = 1.5
 MINIMUM_SEGMENT_TIMEOUT_SECONDS = 10.0
 
-# 異常値・停止監視。10000カウント級の瞬間変化を見逃さないための上限。
-MAX_VALID_ENCODER_SPEED_M_S = 0.50
+# 異常値・停止監視。10%運転の実測約1.11 m/sを許容する物理速度上限。
+# 安全余裕込みの判定上限は1.50 × 1.5 = 2.25 m/s。
+MAX_VALID_ENCODER_SPEED_M_S = 1.50
 ENCODER_DELTA_SAFETY_MARGIN = 1.5
 BASELINE_SAMPLE_COUNT = 10
 BASELINE_MAX_DELTA_COUNTS = 200
@@ -384,17 +387,25 @@ class EncoderTracker:
         current = self.encoder.read_count()
         dt = max(now - self.last_time, 1.0 / CONTROL_RATE_HZ)
         delta = Encoder.count_difference(current, self.raw_count)
-        allowed = (
-            MAX_VALID_ENCODER_SPEED_M_S
-            * self.counts_per_m
-            * dt
-            * ENCODER_DELTA_SAFETY_MARGIN
+        allowed = encoder_delta_limit_counts(
+            MAX_VALID_ENCODER_SPEED_M_S,
+            self.counts_per_m,
+            dt,
+            ENCODER_DELTA_SAFETY_MARGIN,
         )
         if abs(delta) > allowed:
+            measured_speed_m_s = abs(
+                encoder_speed_m_s(delta, self.counts_per_m, dt)
+            )
+            allowed_speed_m_s = (
+                MAX_VALID_ENCODER_SPEED_M_S * ENCODER_DELTA_SAFETY_MARGIN
+            )
             raise AutoControlError(
                 "エンコーダー異常値: "
                 f"前回={self.raw_count}, 今回={current}, 差分={delta}, "
-                f"許容差分={allowed:.0f}"
+                f"許容差分={allowed:.0f}, "
+                f"推定速度={measured_speed_m_s:.3f}m/s, "
+                f"許容速度={allowed_speed_m_s:.3f}m/s"
             )
 
         self.relative_count += delta
@@ -997,6 +1008,10 @@ def prompt_target_distance() -> float | None:
     print(
         "始動完了判定      : "
         f"{STARTUP_EXIT_DISTANCE_M * 1000:.1f} mm移動後に距離台形制御へ移行"
+    )
+    print(
+        "エンコーダ異常判定: "
+        f"{MAX_VALID_ENCODER_SPEED_M_S * ENCODER_DELTA_SAFETY_MARGIN:.2f} m/s超で停止"
     )
     print(f"加速/減速距離     : {ACCELERATION_DISTANCE_M:.2f} / {DECELERATION_DISTANCE_M:.2f} m")
     print(f"到着後待機        : {GOAL_WAIT_SECONDS:.1f} s")

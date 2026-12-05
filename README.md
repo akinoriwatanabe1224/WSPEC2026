@@ -155,6 +155,7 @@ main、manual、autoは起動直後のfront/backノイズを停止履歴とし�
 - `MOVING_MIN_DUTY_PERCENT`: 動き始めた後の最低Duty。初期値7%
 - `STARTUP_RAMP_SECONDS`: 始動Dutyを2%から7%へ上げる時間。初期値1秒
 - `STARTUP_EXIT_DISTANCE_M`: 距離台形制御へ切り替える移動量。初期値0.005 m
+- `MAX_VALID_ENCODER_SPEED_M_S`: 実カウントを許容する速度基準。初期値1.50 m/s（安全余裕込みの判定上限2.25 m/s）
 - `ACCELERATION_DISTANCE_M` / `DECELERATION_DISTANCE_M`: 加速・減速距離
 - `MAX_POSITION_TOLERANCE_M`: 最大到着許容差。初期値0.50 m
 - `TIME_SAFETY_FACTOR`: 推定時間の安全率。初期値1.5

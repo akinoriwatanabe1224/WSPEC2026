@@ -27,6 +27,36 @@ def distance_from_counts(counts: int, counts_per_m: float) -> float:
     return counts / counts_per_m
 
 
+def encoder_speed_m_s(
+    delta_counts: int,
+    counts_per_m: float,
+    sample_seconds: float,
+) -> float:
+    """エンコーダー差分を符号付き速度[m/s]へ変換する。"""
+
+    if counts_per_m <= 0 or sample_seconds <= 0:
+        raise ValueError("encoder speed inputs must be positive")
+    return delta_counts / counts_per_m / sample_seconds
+
+
+def encoder_delta_limit_counts(
+    maximum_speed_m_s: float,
+    counts_per_m: float,
+    sample_seconds: float,
+    safety_margin: float,
+) -> float:
+    """物理速度と安全余裕から1周期の許容カウント差分を求める。"""
+
+    if (
+        maximum_speed_m_s <= 0
+        or counts_per_m <= 0
+        or sample_seconds <= 0
+        or safety_margin < 1
+    ):
+        raise ValueError("encoder delta limit inputs are invalid")
+    return maximum_speed_m_s * counts_per_m * sample_seconds * safety_margin
+
+
 def effective_tolerance_m(
     target_distance_m: float,
     maximum_tolerance_m: float,

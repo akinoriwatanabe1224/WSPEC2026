@@ -1,6 +1,10 @@
 import unittest
 
-from src.control.motion import startup_trapezoid_duty_magnitude
+from src.control.motion import (
+    encoder_delta_limit_counts,
+    encoder_speed_m_s,
+    startup_trapezoid_duty_magnitude,
+)
 
 
 class StartupTrapezoidDutyTests(unittest.TestCase):
@@ -43,6 +47,37 @@ class StartupTrapezoidDutyTests(unittest.TestCase):
                 acceleration_distance_m=0.5,
                 deceleration_distance_m=0.5,
             )
+
+
+class EncoderDeltaLimitTests(unittest.TestCase):
+    def test_measured_test_run_delta_is_allowed(self) -> None:
+        counts_per_m = 217299.5
+        sample_seconds = 0.05
+        measured_delta = 12077
+        measured_speed = encoder_speed_m_s(
+            measured_delta,
+            counts_per_m,
+            sample_seconds,
+        )
+        allowed_delta = encoder_delta_limit_counts(
+            maximum_speed_m_s=1.5,
+            counts_per_m=counts_per_m,
+            sample_seconds=sample_seconds,
+            safety_margin=1.5,
+        )
+
+        self.assertAlmostEqual(measured_speed, 1.1116, places=4)
+        self.assertLess(measured_delta, allowed_delta)
+        self.assertAlmostEqual(allowed_delta, 24446.19375)
+
+    def test_large_jump_still_exceeds_limit(self) -> None:
+        allowed_delta = encoder_delta_limit_counts(
+            maximum_speed_m_s=1.5,
+            counts_per_m=217299.5,
+            sample_seconds=0.05,
+            safety_margin=1.5,
+        )
+        self.assertGreater(30000, allowed_delta)
 
 
 if __name__ == "__main__":
