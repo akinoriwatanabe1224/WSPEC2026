@@ -1,9 +1,13 @@
 import unittest
 
 from src.control.motion import (
+    counts_per_meter,
+    dynamic_encoder_speed_limit_m_s,
     encoder_delta_limit_counts,
     encoder_speed_m_s,
     startup_trapezoid_duty_magnitude,
+    theoretical_drive_speed_m_s,
+    time_ramp_duty_magnitude,
 )
 
 
@@ -16,7 +20,7 @@ class StartupTrapezoidDutyTests(unittest.TestCase):
             startup_initial_duty_percent=2.0,
             moving_minimum_duty_percent=7.0,
             maximum_duty_percent=10.0,
-            startup_ramp_seconds=1.0,
+            startup_ramp_seconds=2.0,
             startup_exit_distance_m=0.005,
             acceleration_distance_m=0.5,
             deceleration_distance_m=0.5,
@@ -24,8 +28,8 @@ class StartupTrapezoidDutyTests(unittest.TestCase):
 
     def test_stationary_startup_uses_time_ramp(self) -> None:
         self.assertAlmostEqual(self.duty(0.0, 0.0), 2.0)
-        self.assertAlmostEqual(self.duty(0.0, 0.5), 4.5)
-        self.assertAlmostEqual(self.duty(0.0, 1.0), 7.0)
+        self.assertAlmostEqual(self.duty(0.0, 0.5), 3.25)
+        self.assertAlmostEqual(self.duty(0.0, 1.0), 4.5)
         self.assertAlmostEqual(self.duty(0.0, 2.0), 7.0)
 
     def test_distance_profile_starts_after_five_millimeters(self) -> None:
@@ -49,6 +53,63 @@ class StartupTrapezoidDutyTests(unittest.TestCase):
             )
 
 
+class RobotMotionConversionTests(unittest.TestCase):
+    def test_encoder_ratio_is_applied_to_counts_per_meter(self) -> None:
+        direct = counts_per_meter(0.03, 5120, 4)
+        doubled = counts_per_meter(0.03, 5120, 4, 2.0)
+        self.assertAlmostEqual(doubled, direct * 2.0)
+
+    def test_theoretical_speed_uses_reduction_and_maximum_duty(self) -> None:
+        speed = theoretical_drive_speed_m_s(
+            motor_kv_rpm_per_v=1005.0,
+            battery_voltage_v=25.2,
+            maximum_duty_percent=10.0,
+            motor_to_drive_ratio=57.0 / 17.0,
+            wheel_diameter_m=0.030,
+        )
+        self.assertAlmostEqual(speed, 1.1864, places=3)
+
+    def test_theoretical_speed_rejects_invalid_settings(self) -> None:
+        with self.assertRaises(ValueError):
+            theoretical_drive_speed_m_s(1005.0, 25.2, 101.0, 57.0 / 17.0, 0.03)
+
+    def test_dynamic_limit_uses_floor_below_seven_percent(self) -> None:
+        limit = dynamic_encoder_speed_limit_m_s(
+            1005.0,
+            25.2,
+            7.0,
+            57.0 / 17.0,
+            0.030,
+            1.5,
+            1.5,
+        )
+        self.assertEqual(limit, 1.5)
+
+    def test_dynamic_limit_tracks_ten_percent_maximum_duty(self) -> None:
+        limit = dynamic_encoder_speed_limit_m_s(
+            1005.0,
+            25.2,
+            10.0,
+            57.0 / 17.0,
+            0.030,
+            1.5,
+            1.5,
+        )
+        self.assertAlmostEqual(limit, 1.7796, places=3)
+
+
+class TimeRampDutyTests(unittest.TestCase):
+    def test_front_release_ramps_from_two_to_ten_percent(self) -> None:
+        self.assertAlmostEqual(time_ramp_duty_magnitude(0.0, 2.0, 10.0, 2.0), 2.0)
+        self.assertAlmostEqual(time_ramp_duty_magnitude(1.0, 2.0, 10.0, 2.0), 6.0)
+        self.assertAlmostEqual(time_ramp_duty_magnitude(2.0, 2.0, 10.0, 2.0), 10.0)
+        self.assertAlmostEqual(time_ramp_duty_magnitude(5.0, 2.0, 10.0, 2.0), 10.0)
+
+    def test_time_ramp_rejects_invalid_duty_order(self) -> None:
+        with self.assertRaises(ValueError):
+            time_ramp_duty_magnitude(0.0, 11.0, 10.0, 2.0)
+
+
 class EncoderDeltaLimitTests(unittest.TestCase):
     def test_measured_test_run_delta_is_allowed(self) -> None:
         counts_per_m = 217299.5
@@ -63,19 +124,35 @@ class EncoderDeltaLimitTests(unittest.TestCase):
             maximum_speed_m_s=1.5,
             counts_per_m=counts_per_m,
             sample_seconds=sample_seconds,
-            safety_margin=1.5,
+            safety_margin=1.0,
         )
 
         self.assertAlmostEqual(measured_speed, 1.1116, places=4)
         self.assertLess(measured_delta, allowed_delta)
-        self.assertAlmostEqual(allowed_delta, 24446.19375)
+        self.assertAlmostEqual(allowed_delta, 16297.4625)
+
+    def test_ten_percent_dynamic_limit_uses_motor_model(self) -> None:
+        theoretical_speed = theoretical_drive_speed_m_s(
+            1005.0,
+            25.2,
+            10.0,
+            57.0 / 17.0,
+            0.030,
+        )
+        allowed_delta = encoder_delta_limit_counts(
+            maximum_speed_m_s=theoretical_speed,
+            counts_per_m=217299.5,
+            sample_seconds=0.05,
+            safety_margin=1.5,
+        )
+        self.assertAlmostEqual(allowed_delta, 19337.2, delta=1.0)
 
     def test_large_jump_still_exceeds_limit(self) -> None:
         allowed_delta = encoder_delta_limit_counts(
             maximum_speed_m_s=1.5,
             counts_per_m=217299.5,
             sample_seconds=0.05,
-            safety_margin=1.5,
+            safety_margin=1.0,
         )
         self.assertGreater(30000, allowed_delta)
 

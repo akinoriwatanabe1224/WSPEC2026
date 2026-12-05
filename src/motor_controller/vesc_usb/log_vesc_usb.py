@@ -9,10 +9,17 @@ import getpass
 import math
 import os
 import re
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from config import MOTOR_POLE_PAIRS as DEFAULT_MOTOR_POLE_PAIRS  # noqa: E402
 
 try:
     from .vesc_usb import VescUsb, list_serial_ports
@@ -27,9 +34,6 @@ except ImportError:
 
 # Number of telemetry samples written per second.
 DEFAULT_LOG_RATE_HZ = 20.0
-
-# Scorpion 14-pole motor: 14 poles / 2 = 7 pole pairs.
-DEFAULT_MOTOR_POLE_PAIRS = 7.0
 
 # Force buffered CSV data to the USB memory at this interval.
 SYNC_INTERVAL_SECONDS = 5.0

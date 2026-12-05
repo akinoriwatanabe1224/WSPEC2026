@@ -22,6 +22,30 @@ from datetime import datetime
 
 from gpiozero import AngularServo, Button, DigitalInputDevice, DigitalOutputDevice
 
+from config import (
+    BACK_BUMPER_GPIO,
+    BRAKE_APPLIED_ANGLE_DEGREES,
+    BRAKE_RELEASED_ANGLE_DEGREES,
+    BRAKE_SERVO_MOVE_SECONDS,
+    BUMPER_BOUNCE_SECONDS,
+    BUMPER_CONFIRM_SECONDS,
+    BUMPER_PULL_UP,
+    BUMPER_STARTUP_DELAY_SECONDS,
+    EMERGENCY_ACTIVE_STATE,
+    EMERGENCY_BOUNCE_SECONDS,
+    EMERGENCY_GPIO,
+    ENCODER_PPR,
+    ENCODER_QUADRATURE,
+    FRONT_BUMPER_GPIO,
+    MOTOR_POLE_PAIRS,
+    SERVO_GPIO,
+    SERVO_MAX_ANGLE_DEGREES,
+    SERVO_MAX_PULSE_WIDTH_SECONDS,
+    SERVO_MIN_ANGLE_DEGREES,
+    SERVO_MIN_PULSE_WIDTH_SECONDS,
+    VESC_KILL_ACTIVE_HIGH,
+    VESC_KILL_GPIO,
+)
 from src.encoder.encoder import Encoder
 from src.motor_controller.vesc_usb.log_vesc_usb import (
     CSV_HEADER,
@@ -38,46 +62,10 @@ from src.motor_controller.vesc_usb.vesc_usb import VescUsb, list_serial_ports
 
 
 # ---------------------------------------------------------------------------
-# User-adjustable system settings
+# Main運転・記録パラメーター（機体固有値はconfig.py）
 # ---------------------------------------------------------------------------
 
-# GPIO numbers use BCM numbering.
-EMERGENCY_GPIO = 12
-SERVO_GPIO = 13
-VESC_KILL_GPIO = 21
-FRONT_BUMPER_GPIO = 23
-BACK_BUMPER_GPIO = 24
-
-# VESC Tool must use: Kill Switch Mode = ADC2 High.
-# GPIO21 HIGH stops the VESC; GPIO21 LOW permits normal PPM operation.
-VESC_KILL_ACTIVE_HIGH = True
-
-# Confirmed mechanical-brake servo positions.
-BRAKE_RELEASED_ANGLE_DEGREES = 110.0
-BRAKE_APPLIED_ANGLE_DEGREES = 0.0
-
-# MG92B conservative range from its datasheet: 700 to 2300 us, about 150 deg.
-SERVO_MIN_ANGLE_DEGREES = 0.0
-SERVO_MAX_ANGLE_DEGREES = 150.0
-SERVO_MIN_PULSE_WIDTH_SECONDS = 0.0007
-SERVO_MAX_PULSE_WIDTH_SECONDS = 0.0023
-BRAKE_SERVO_MOVE_SECONDS = 1.0
-
-# Front/back bumpers are NO contacts: normal LOW, pressed HIGH.
-BUMPER_BOUNCE_SECONDS = 0.05
-BUMPER_STARTUP_DELAY_SECONDS = 3.0
-BUMPER_CONFIRM_SECONDS = 0.5
-
-# Emergency input uses the external 5 V divider and NC contact:
-# normal HIGH, emergency press or wire break LOW.
-EMERGENCY_BOUNCE_SECONDS = 0.05
-
-# VESC motor has 14 poles = 7 pole pairs. Change this for another motor.
-MOTOR_POLE_PAIRS = 7.0
-
-# AMT10E2-V setting used by the existing Counter Click driver.
-ENCODER_PPR = Encoder.DEFAULT_PPR
-ENCODER_QUADRATURE = 4
+# GPIO、モーター、エンコーダー、ブレーキなどの機体固有値はconfig.py。
 
 # Main loop / CSV rate and forced USB-memory sync interval.
 MAIN_LOOP_RATE_HZ = 20.0
@@ -298,14 +286,14 @@ def main() -> int:
         front = stack.enter_context(
             Button(
                 FRONT_BUMPER_GPIO,
-                pull_up=False,
+                pull_up=BUMPER_PULL_UP,
                 bounce_time=BUMPER_BOUNCE_SECONDS,
             )
         )
         back = stack.enter_context(
             Button(
                 BACK_BUMPER_GPIO,
-                pull_up=False,
+                pull_up=BUMPER_PULL_UP,
                 bounce_time=BUMPER_BOUNCE_SECONDS,
             )
         )
@@ -313,7 +301,7 @@ def main() -> int:
             DigitalInputDevice(
                 EMERGENCY_GPIO,
                 pull_up=None,
-                active_state=False,
+                active_state=EMERGENCY_ACTIVE_STATE,
                 bounce_time=EMERGENCY_BOUNCE_SECONDS,
             )
         )

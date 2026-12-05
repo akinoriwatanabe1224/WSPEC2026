@@ -1,4 +1,4 @@
-"""BCM GPIO12のEM入力とGPIO21のVESC Kill出力を確認する。
+"""config.pyで指定したEM入力とVESC Kill出力を確認する。
 
 Expected wiring::
 
@@ -15,14 +15,23 @@ EM解除時はGPIO12が約3.2 VのHIGHになる。EMを押す、または5 V側�
 
 from __future__ import annotations
 
+import sys
 import time
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from config import (  # noqa: E402
+    EMERGENCY_ACTIVE_STATE,
+    EMERGENCY_BOUNCE_SECONDS as BOUNCE_TIME_SECONDS,
+    EMERGENCY_GPIO,
+    VESC_KILL_ACTIVE_HIGH,
+    VESC_KILL_GPIO,
+)
 
 from gpiozero import DigitalInputDevice, DigitalOutputDevice
-
-
-EMERGENCY_GPIO = 12
-VESC_KILL_GPIO = 21
-BOUNCE_TIME_SECONDS = 0.05
 
 
 def print_state(emergency_active: bool) -> None:
@@ -47,13 +56,13 @@ def main() -> int:
     emergency = DigitalInputDevice(
         EMERGENCY_GPIO,
         pull_up=None,
-        active_state=False,
+        active_state=EMERGENCY_ACTIVE_STATE,
         bounce_time=BOUNCE_TIME_SECONDS,
     )
     # 初期化中はVESCを動かさないため、KillをHIGHから開始する。
     kill_output = DigitalOutputDevice(
         VESC_KILL_GPIO,
-        active_high=True,
+        active_high=VESC_KILL_ACTIVE_HIGH,
         initial_value=True,
     )
 
@@ -68,8 +77,8 @@ def main() -> int:
     emergency.when_deactivated = lambda: update_output(False)
 
     print("Emergency-stop input test")
-    print("Input: BCM GPIO12 (physical pin 32)")
-    print("VESC Kill: BCM GPIO21 (physical pin 40)")
+    print(f"Input: BCM GPIO{EMERGENCY_GPIO}")
+    print(f"VESC Kill: BCM GPIO{VESC_KILL_GPIO}")
     print("Normal: HIGH / Emergency or wire break: LOW")
     print("External divider: 10 kOhm / 18 kOhm; internal pull disabled")
     print("Press Ctrl+C to stop")

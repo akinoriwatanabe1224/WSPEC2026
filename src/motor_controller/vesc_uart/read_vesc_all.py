@@ -2,8 +2,16 @@
 import argparse
 import csv
 import math
+import sys
 import time
 from datetime import datetime
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from config import MOTOR_POLE_PAIRS  # noqa: E402
 
 from vesc_uart import VescUart
 
@@ -29,8 +37,11 @@ def main():
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--hz", type=float, default=20.0)
 
-    # Scorpionなど14極モータなら極対数は7
-    parser.add_argument("--motor-pole-pairs", type=float, default=7.0)
+    parser.add_argument(
+        "--motor-pole-pairs",
+        type=float,
+        default=MOTOR_POLE_PAIRS,
+    )
 
     parser.add_argument("--csv", default="")
 

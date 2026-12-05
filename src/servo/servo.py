@@ -1,8 +1,8 @@
 """Test the TowerPro MG92B brake-servo positions.
 
-The control signal is connected to BCM GPIO13 (physical pin 33). Power the
-servo from a suitable 5.0 V to 6.6 V supply and connect the servo supply GND
-to the Raspberry Pi GND.
+The control signal GPIO and servo positions are read from config.py. Power
+the servo from a suitable 5.0 V to 6.6 V supply and connect the servo supply
+GND to the Raspberry Pi GND.
 
 The MG92B datasheet specifies approximately 150 degrees for a 700 to 2300 us
 pulse range. The confirmed mechanism positions are 110 degrees with the brake
@@ -11,7 +11,23 @@ released and 0 degrees with the brake applied.
 
 from __future__ import annotations
 
+import sys
 import time
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from config import (  # noqa: E402
+    BRAKE_APPLIED_ANGLE_DEGREES as BRAKE_APPLIED_POSITION_DEGREES,
+    BRAKE_RELEASED_ANGLE_DEGREES as BRAKE_RELEASED_POSITION_DEGREES,
+    SERVO_GPIO,
+    SERVO_MAX_ANGLE_DEGREES as MAX_ANGLE_DEGREES,
+    SERVO_MAX_PULSE_WIDTH_SECONDS as MAX_PULSE_WIDTH_SECONDS,
+    SERVO_MIN_ANGLE_DEGREES as MIN_ANGLE_DEGREES,
+    SERVO_MIN_PULSE_WIDTH_SECONDS as MIN_PULSE_WIDTH_SECONDS,
+)
 
 from gpiozero import AngularServo
 
@@ -21,23 +37,7 @@ from gpiozero import AngularServo
 # Edit the values in this section when testing the mechanism.
 # ---------------------------------------------------------------------------
 
-# BCM GPIO number connected to the MG92B control signal.
-SERVO_GPIO = 13
-
-# Commanded angle range. The safe starting range is 0 to 150 degrees.
-MIN_ANGLE_DEGREES = 0.0
-MAX_ANGLE_DEGREES = 150.0
-
-# PWM pulse widths corresponding to MIN_ANGLE_DEGREES and MAX_ANGLE_DEGREES.
-# MG92B datasheet: 700 to 2300 us is approximately 150 degrees.
-MIN_PULSE_WIDTH_SECONDS = 0.0007
-MAX_PULSE_WIDTH_SECONDS = 0.0023
-
-# Position used at power-on and whenever the brake is released.
-BRAKE_RELEASED_POSITION_DEGREES = 110.0
-
-# Position used whenever the brake is applied.
-BRAKE_APPLIED_POSITION_DEGREES = 0.0
+# GPIO、角度範囲、パルス幅、ブレーキ位置はルートのconfig.py。
 
 # Waiting time after each movement. Increase this when observing the mechanism.
 WAIT_SECONDS = 2.0
@@ -99,7 +99,7 @@ def main() -> int:
 
     try:
         print("MG92B absolute-position test")
-        print(f"Signal: BCM GPIO{SERVO_GPIO} (physical pin 33)")
+        print(f"Signal: BCM GPIO{SERVO_GPIO}")
         print(
             f"Configured range: {MIN_ANGLE_DEGREES:.1f} to "
             f"{MAX_ANGLE_DEGREES:.1f} degrees"

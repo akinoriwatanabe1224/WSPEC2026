@@ -15,13 +15,47 @@ from typing import Any
 
 from gpiozero import AngularServo, Button, DigitalInputDevice, DigitalOutputDevice
 
+from config import (
+    BACK_BUMPER_GPIO,
+    BATTERY_MAX_VOLTAGE_V,
+    BRAKE_APPLIED_ANGLE_DEGREES,
+    BRAKE_RELEASED_ANGLE_DEGREES,
+    BRAKE_SERVO_MOVE_SECONDS,
+    BUMPER_CONFIRM_SECONDS,
+    BUMPER_PULL_UP,
+    BUMPER_STARTUP_DELAY_SECONDS,
+    DRIVE_PULLEY_TEETH,
+    DRIVE_WHEEL_DIAMETER_M,
+    EMERGENCY_ACTIVE_STATE,
+    EMERGENCY_GPIO,
+    ENCODER_PPR,
+    ENCODER_QUADRATURE,
+    ENCODER_TO_DRIVE_RATIO,
+    FRONT_BUMPER_GPIO,
+    INPUT_BOUNCE_SECONDS,
+    MOTOR_KV_RPM_PER_V,
+    MOTOR_PULLEY_TEETH,
+    MOTOR_POLE_PAIRS,
+    MOTOR_TO_DRIVE_RATIO,
+    RETURN_DUTY_SIGN,
+    SERVO_GPIO,
+    SERVO_MAX_ANGLE_DEGREES,
+    SERVO_MAX_PULSE_WIDTH_SECONDS,
+    SERVO_MIN_ANGLE_DEGREES,
+    SERVO_MIN_PULSE_WIDTH_SECONDS,
+    UP_DUTY_SIGN,
+    VESC_KILL_ACTIVE_HIGH,
+    VESC_KILL_GPIO,
+)
 from src.control.motion import (
     counts_per_meter,
     distance_from_counts,
+    dynamic_encoder_speed_limit_m_s,
     encoder_delta_limit_counts,
     encoder_speed_m_s,
     effective_tolerance_m,
     startup_trapezoid_duty_magnitude,
+    time_ramp_duty_magnitude,
 )
 from src.encoder.encoder import Encoder
 from src.motor_controller.vesc_usb.log_vesc_usb import (
@@ -36,32 +70,19 @@ from src.motor_controller.vesc_usb.vesc_usb import VescUsb, list_serial_ports
 
 
 # =============================================================================
-# 機体・実験パラメーター（調整するときは原則としてここだけを変更する）
+# Auto運転パラメーター（機体固有値はconfig.py）
 # =============================================================================
 
-# GPIO番号はBCM番号。GPIO21は物理ピン40。
-EMERGENCY_GPIO = 12
-SERVO_GPIO = 13
-VESC_KILL_GPIO = 21
-FRONT_BUMPER_GPIO = 23
-BACK_BUMPER_GPIO = 24
-
-# 駆動輪とエンコーダー。エンコーダー軸と駆動輪は1対1。
-DRIVE_WHEEL_DIAMETER_M = 0.030
-ENCODER_PPR = Encoder.DEFAULT_PPR
-ENCODER_QUADRATURE = 4
-
-# Duty設定。上昇と復帰の最大値は別々に調整できる。
+# 上昇時の最大Duty。通常運転では7%からこの値まで台形状に変化する。
 UP_MAX_DUTY_PERCENT = 10.0
+# 初期位置へ復帰するときの最大Duty。
 RETURN_MAX_DUTY_PERCENT = 10.0
-UP_DUTY_SIGN = -1.0
-RETURN_DUTY_SIGN = 1.0
 
 # 静止中は距離が増えないため、時間基準で2%から7%へ上げる。
 # 過去ログでは約6.6～6.9%で動き始めたため、走行中の最低値を7%とする。
 STARTUP_INITIAL_DUTY_PERCENT = 2.0
 MOVING_MIN_DUTY_PERCENT = 7.0
-STARTUP_RAMP_SECONDS = 1.0
+STARTUP_RAMP_SECONDS = 2.0
 STARTUP_EXIT_DISTANCE_M = 0.005
 
 # 加速距離と減速距離は全体距離とは別。十分長いときだけ中間が最大Dutyになる。
@@ -84,38 +105,41 @@ ESTIMATED_SPEED_M_S = 0.10
 TIME_SAFETY_FACTOR = 1.5
 MINIMUM_SEGMENT_TIMEOUT_SECONDS = 10.0
 
-# 異常値・停止監視。10%運転の実測約1.11 m/sを許容する物理速度上限。
-# 安全余裕込みの判定上限は1.50 × 1.5 = 2.25 m/s。
-MAX_VALID_ENCODER_SPEED_M_S = 1.50
-ENCODER_DELTA_SAFETY_MARGIN = 1.5
+# エンコーダー異常値監視。始動中は固定上限、通常走行中はMaxDuty、
+# モーターKV、満充電電圧、減速比、駆動輪径から動的に求める。
+STARTUP_ENCODER_SPEED_LIMIT_M_S = 1.50
+ENCODER_SPEED_SAFETY_MARGIN = 1.5
 BASELINE_SAMPLE_COUNT = 10
 BASELINE_MAX_DELTA_COUNTS = 200
 STALL_TIMEOUT_SECONDS = 3.0
 STALL_PROGRESS_M = 0.005
 WRONG_DIRECTION_ALLOWANCE_M = 0.10
 
-# ブレーキサーボMG92B。
-BRAKE_RELEASED_ANGLE_DEGREES = 110.0
-BRAKE_APPLIED_ANGLE_DEGREES = 0.0
-SERVO_MIN_ANGLE_DEGREES = 0.0
-SERVO_MAX_ANGLE_DEGREES = 150.0
-SERVO_MIN_PULSE_WIDTH_SECONDS = 0.0007
-SERVO_MAX_PULSE_WIDTH_SECONDS = 0.0023
-BRAKE_SERVO_MOVE_SECONDS = 1.0
+# Duty 0確認後に機械ブレーキを掛けるまでのAuto固有設定。
 MOTOR_SETTLE_BEFORE_BRAKE_SECONDS = 0.5
 DUTY_ZERO_TOLERANCE_PERCENT = 0.5
 DUTY_ZERO_CONFIRM_TIMEOUT_SECONDS = 2.0
 
-# 入力と記録周期。
-INPUT_BOUNCE_SECONDS = 0.05
-BUMPER_STARTUP_DELAY_SECONDS = 3.0
-BUMPER_CONFIRM_SECONDS = 0.5
-UPPER_LIMIT_CONFIRM_SECONDS = 5.0
-UPPER_LIMIT_RELEASE_TIMEOUT_SECONDS = 10.0
-UPPER_LIMIT_RELEASE_MAX_DISTANCE_M = 0.30
+# front衝突後は低速後退を最大3回試し、スイッチを解除してから通常復帰する。
+FRONT_RELEASE_MAX_ATTEMPTS = 3
+# 1回の解除試行で後退する最大距離。3回なら合計最大0.15 m。
+FRONT_RELEASE_STEP_DISTANCE_M = 0.05
+# 解除試行も前進・通常復帰と同じ最大10%にする。
+FRONT_RELEASE_MAX_DUTY_PERCENT = 10.0
+# 解除試行では2%から最大Dutyまで、この時間をかけてゆっくり上げる。
+FRONT_RELEASE_RAMP_SECONDS = 2.0
+# 1回の解除試行を打ち切る最大運転時間。冷却待機時間は含めない。
+FRONT_RELEASE_TIMEOUT_SECONDS = 3.0
+# frontがこの時間連続LOWになれば解除成功とする。
+FRONT_RELEASE_CONFIRM_SECONDS = 0.20
+# 解除できなかった試行の間に、ブレーキを掛けて待つ時間。
+FRONT_RELEASE_PAUSE_SECONDS = 0.50
+# 解除試行中に初期位置から逆に離れた場合の許容誤差。
+FRONT_RELEASE_WRONG_DIRECTION_ALLOWANCE_M = 0.01
+
+# 制御・記録周期。
 CONTROL_RATE_HZ = 20.0
 USB_SYNC_INTERVAL_SECONDS = 5.0
-MOTOR_POLE_PAIRS = 7.0
 
 # VESCはUSBシリアル、ログは別のUSBメモリとして個別に自動検出する。
 DEFAULT_VESC_SERIAL_PORT = "auto"
@@ -150,8 +174,22 @@ class AutoControlError(RuntimeError):
     """安全に運転を継続できないときに送出する例外。"""
 
 
+def normal_encoder_speed_limit_m_s(maximum_duty_percent: float) -> float:
+    """通常走行中のエンコーダー許容速度上限をMaxDutyから求める。"""
+
+    return dynamic_encoder_speed_limit_m_s(
+        MOTOR_KV_RPM_PER_V,
+        BATTERY_MAX_VOLTAGE_V,
+        maximum_duty_percent,
+        MOTOR_TO_DRIVE_RATIO,
+        DRIVE_WHEEL_DIAMETER_M,
+        STARTUP_ENCODER_SPEED_LIMIT_M_S,
+        ENCODER_SPEED_SAFETY_MARGIN,
+    )
+
+
 class SafetyMonitor:
-    """EM・下端・重大異常と、上端の折り返し処理を管理する。"""
+    """EM・下端・重大異常と、front衝突からの復帰を管理する。"""
 
     def __init__(
         self,
@@ -170,10 +208,7 @@ class SafetyMonitor:
         self.reason = ""
         self._lock = threading.Lock()
         self.mode = "NORMAL"
-        self.upper_limit_event = threading.Event()
-        self.upper_limit_interrupted = threading.Event()
-        self.upper_limit_detected_at: float | None = None
-        self.upper_limit_return_started_at: float | None = None
+        self.front_collision_event = threading.Event()
         self._bumper_monitoring_enabled = False
         self._front_pressed_at: float | None = None
         self._back_pressed_at: float | None = None
@@ -197,7 +232,6 @@ class SafetyMonitor:
         front_pressed_action = False
         front_released_action = False
         back_pressed_action = False
-        front_started_at: float | None = None
 
         with self._lock:
             if not self._bumper_monitoring_enabled:
@@ -211,7 +245,6 @@ class SafetyMonitor:
                     and now - self._front_pressed_at >= BUMPER_CONFIRM_SECONDS
                 ):
                     self._front_confirmed = True
-                    front_started_at = self._front_pressed_at
                     front_pressed_action = True
             else:
                 front_released_action = self._front_confirmed
@@ -233,7 +266,7 @@ class SafetyMonitor:
 
         # 各処理は内部で同じロックを使うため、ロックを解放してから呼ぶ。
         if front_pressed_action:
-            self.handle_front_pressed(front_started_at)
+            self.handle_front_pressed()
         if front_released_action:
             self.handle_front_released()
         if back_pressed_action:
@@ -248,7 +281,7 @@ class SafetyMonitor:
             reasons.append("EMERGENCY")
         with self._lock:
             if self._front_confirmed:
-                reasons.append("UPPER_LIMIT_FRONT")
+                reasons.append("FRONT_BUMPER")
             if self._back_confirmed:
                 reasons.append("LOWER_LIMIT_BACK")
         return reasons
@@ -259,84 +292,45 @@ class SafetyMonitor:
         with self._lock:
             self.mode = mode
             if mode == "UP":
-                self.upper_limit_event.clear()
-                self.upper_limit_interrupted.clear()
-                self.upper_limit_detected_at = None
+                self.front_collision_event.clear()
 
-    def handle_front_pressed(self, detected_at: float | None = None) -> None:
-        """上昇中のfrontは折り返し要求、それ以外は安全停止にする。"""
+    def handle_front_pressed(self) -> None:
+        """上昇中のfrontは衝突復帰要求、それ以外は安全停止にする。"""
 
         should_trip = False
         with self._lock:
             if self.mode == "UP":
-                if not self.upper_limit_event.is_set():
-                    # 5秒確認は0.5秒ノイズ確認を含む、最初のHIGHから数える。
-                    self.upper_limit_detected_at = (
-                        time.monotonic() if detected_at is None else detected_at
-                    )
+                if not self.front_collision_event.is_set():
                     print(
-                        "\n[UPPER LIMIT] frontが0.5秒継続。Duty 0へ移行します",
+                        "\n[FRONT COLLISION] frontが0.5秒継続。"
+                        "Duty 0へ移行します",
                         flush=True,
                     )
-                self.upper_limit_event.set()
-            elif self.mode == "RETURN_CLEARING_UPPER":
+                self.front_collision_event.set()
+            elif self.mode == "FRONT_RELEASE":
                 # 復帰開始時はスイッチから離れるまで押下状態を許容する。
                 return
             else:
                 should_trip = True
         if should_trip:
-            self.trip("UPPER_LIMIT_FRONT")
+            self.trip("FRONT_BUMPER")
 
     def handle_front_released(self) -> None:
-        """復帰開始後に上端スイッチから離れたことを記録する。"""
+        """衝突解除動作中にfrontスイッチから離れたことを記録する。"""
 
         with self._lock:
-            if self.mode == "UP" and self.upper_limit_event.is_set():
-                # 一瞬でも解除された場合は「連続5秒」ではない。
-                self.upper_limit_interrupted.set()
-            elif self.mode == "RETURN_CLEARING_UPPER":
-                self.mode = "RETURN"
+            if self.mode == "FRONT_RELEASE":
                 print(
-                    "[RETURN] 上端スイッチが解除されました",
+                    "[FRONT RELEASE] frontスイッチのLOWを確認中です",
                     flush=True,
                 )
 
-    def prepare_return_from_upper(self) -> None:
-        """front押下状態から安全に離れるための復帰モードへ切り替える。"""
+    def prepare_front_release(self) -> None:
+        """front押下状態から後退して解除するモードへ切り替える。"""
 
         with self._lock:
-            self.mode = "RETURN_CLEARING_UPPER"
-            self.upper_limit_event.clear()
-            self.upper_limit_interrupted.clear()
-            self.upper_limit_return_started_at = time.monotonic()
-
-    def upper_release_pending(self) -> bool:
-        """上端スイッチからまだ離れていない復帰状態かを返す。"""
-
-        with self._lock:
-            return self.mode == "RETURN_CLEARING_UPPER"
-
-    def check_upper_release_during_return(self, progress_m: float) -> None:
-        """復帰しても上端スイッチが解除されない場合は故障として停止する。"""
-
-        with self._lock:
-            if self.mode != "RETURN_CLEARING_UPPER":
-                return
-            started_at = self.upper_limit_return_started_at
-
-        if not self.front.is_pressed:
-            self.handle_front_released()
-            return
-
-        elapsed = time.monotonic() - (started_at or time.monotonic())
-        if (
-            elapsed > UPPER_LIMIT_RELEASE_TIMEOUT_SECONDS
-            or progress_m > UPPER_LIMIT_RELEASE_MAX_DISTANCE_M
-        ):
-            raise AutoControlError(
-                "復帰開始後も上端スイッチが解除されません: "
-                f"経過={elapsed:.1f}s, 復帰移動={progress_m:.3f}m"
-            )
+            self.mode = "FRONT_RELEASE"
+            self.front_collision_event.clear()
 
     def trip(self, reason: str) -> None:
         """停止理由をラッチし、VESC Killと機械ブレーキを作動させる。"""
@@ -380,7 +374,10 @@ class EncoderTracker:
 
         return distance_from_counts(self.relative_count, self.counts_per_m)
 
-    def update(self) -> None:
+    def update(
+        self,
+        maximum_speed_m_s: float = STARTUP_ENCODER_SPEED_LIMIT_M_S,
+    ) -> None:
         """1回読み取り、瞬間的に不可能な変化を異常として拒否する。"""
 
         now = time.monotonic()
@@ -388,31 +385,31 @@ class EncoderTracker:
         dt = max(now - self.last_time, 1.0 / CONTROL_RATE_HZ)
         delta = Encoder.count_difference(current, self.raw_count)
         allowed = encoder_delta_limit_counts(
-            MAX_VALID_ENCODER_SPEED_M_S,
+            maximum_speed_m_s,
             self.counts_per_m,
             dt,
-            ENCODER_DELTA_SAFETY_MARGIN,
+            1.0,
         )
         if abs(delta) > allowed:
             measured_speed_m_s = abs(
                 encoder_speed_m_s(delta, self.counts_per_m, dt)
-            )
-            allowed_speed_m_s = (
-                MAX_VALID_ENCODER_SPEED_M_S * ENCODER_DELTA_SAFETY_MARGIN
             )
             raise AutoControlError(
                 "エンコーダー異常値: "
                 f"前回={self.raw_count}, 今回={current}, 差分={delta}, "
                 f"許容差分={allowed:.0f}, "
                 f"推定速度={measured_speed_m_s:.3f}m/s, "
-                f"許容速度={allowed_speed_m_s:.3f}m/s"
+                f"許容速度={maximum_speed_m_s:.3f}m/s"
             )
 
         self.relative_count += delta
         self.raw_count = current
         self.last_time = now
         self.rpm = (
-            delta / (ENCODER_PPR * ENCODER_QUADRATURE) / dt * 60.0
+            delta
+            / (ENCODER_PPR * ENCODER_QUADRATURE * ENCODER_TO_DRIVE_RATIO)
+            / dt
+            * 60.0
         )
 
 
@@ -515,7 +512,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def validate_settings() -> None:
-    """上部の機体パラメーターに危険な矛盾がないか起動前に確認する。"""
+    """上部のAuto運転パラメーターに危険な矛盾がないか確認する。"""
 
     if not (
         0
@@ -545,12 +542,30 @@ def validate_settings() -> None:
         raise ValueError("温度再開値は一時停止値より低くしてください")
     if ESTIMATED_SPEED_M_S <= 0 or TIME_SAFETY_FACTOR < 1:
         raise ValueError("想定速度は正、時間安全率は1以上にしてください")
-    if CONTROL_RATE_HZ <= 0 or MAX_VALID_ENCODER_SPEED_M_S <= 0:
+    if CONTROL_RATE_HZ <= 0 or STARTUP_ENCODER_SPEED_LIMIT_M_S <= 0:
         raise ValueError("制御周期とエンコーダー最大速度は正にしてください")
+    if ENCODER_SPEED_SAFETY_MARGIN < 1:
+        raise ValueError("エンコーダー速度安全率は1以上にしてください")
     if BUMPER_STARTUP_DELAY_SECONDS < 0:
         raise ValueError("バンパー監視開始待ち時間は0以上にしてください")
     if BUMPER_CONFIRM_SECONDS < 0:
         raise ValueError("バンパー連続確認時間は0以上にしてください")
+    if FRONT_RELEASE_MAX_ATTEMPTS < 1:
+        raise ValueError("front解除試行回数は1回以上にしてください")
+    if FRONT_RELEASE_STEP_DISTANCE_M <= 0:
+        raise ValueError("front解除試行距離は0より大きくしてください")
+    if not (
+        STARTUP_INITIAL_DUTY_PERCENT
+        <= FRONT_RELEASE_MAX_DUTY_PERCENT
+        <= 100
+    ):
+        raise ValueError("front解除Duty設定が不正です")
+    if FRONT_RELEASE_RAMP_SECONDS < 0 or FRONT_RELEASE_TIMEOUT_SECONDS <= 0:
+        raise ValueError("front解除時間設定が不正です")
+    if FRONT_RELEASE_CONFIRM_SECONDS < 0 or FRONT_RELEASE_PAUSE_SECONDS < 0:
+        raise ValueError("front解除確認・待機時間は0以上にしてください")
+    if FRONT_RELEASE_WRONG_DIRECTION_ALLOWANCE_M < 0:
+        raise ValueError("front解除の逆方向許容誤差は0以上にしてください")
 
 
 def wait_before_bumper_monitoring(safety: SafetyMonitor) -> None:
@@ -712,9 +727,9 @@ def cool_motor_if_needed(
             break
         time.sleep(1.0)
 
-    if safety.upper_limit_event.is_set():
-        # 冷却中に上端を検知した場合、ブレーキを解除せず折り返し処理へ渡す。
-        print("[COOLING] 上端検知中のためブレーキを保持します")
+    if safety.front_collision_event.is_set():
+        # 冷却中にfront衝突を検知した場合、解除せず衝突処理へ渡す。
+        print("[COOLING] front衝突検知中のためブレーキを保持します")
         return values, time.monotonic() - cooling_start
 
     release_brake(safety.servo)
@@ -722,7 +737,7 @@ def cool_motor_if_needed(
     return values, time.monotonic() - cooling_start
 
 
-def confirm_upper_limit_and_stop(
+def release_front_collision(
     vesc: VescUsb,
     tracker: EncoderTracker,
     safety: SafetyMonitor,
@@ -730,60 +745,202 @@ def confirm_upper_limit_and_stop(
     values: Any,
     remaining_distance_m: float,
 ) -> Any:
-    """上端検知で停止し、frontが連続5秒作動したことを確認する。"""
+    """front衝突後に少しずつ後退し、解除後は通常復帰へ引き渡す。"""
 
-    # 通常の折り返しなので、Duty 0確認後に機械ブレーキを掛ける。
+    collision_position_m = abs(tracker.position_m)
     values = stop_and_apply_brake(vesc, safety.servo)
     safety.kill_output.on()
-    detected_at = safety.upper_limit_detected_at or time.monotonic()
-    next_status = 0.0
+    safety.prepare_front_release()
+    logger.write(
+        values,
+        tracker,
+        "FRONT_COLLISION_STOP",
+        0.0,
+        remaining_distance_m,
+        safety,
+        event="FRONT_COLLISION_STOP",
+    )
+    print(
+        f"[FRONT COLLISION] 衝突位置={collision_position_m:.3f}m。"
+        f"最大{FRONT_RELEASE_MAX_ATTEMPTS}回の解除動作を開始します",
+        flush=True,
+    )
 
-    while True:
+    normal_speed_limit_m_s = normal_encoder_speed_limit_m_s(
+        FRONT_RELEASE_MAX_DUTY_PERCENT
+    )
+    total_release_distance_m = 0.0
+
+    for attempt in range(1, FRONT_RELEASE_MAX_ATTEMPTS + 1):
+        attempt_start_position_m = abs(tracker.position_m)
+        attempt_started_at = time.monotonic()
+        cooling_seconds = 0.0
+        front_low_started_at: float | None = None
+        next_status = attempt_started_at
+
+        print(
+            f"[FRONT RELEASE] 試行 {attempt}/{FRONT_RELEASE_MAX_ATTEMPTS}: "
+            f"最大{FRONT_RELEASE_STEP_DISTANCE_M:.3f}m、"
+            f"最大Duty {FRONT_RELEASE_MAX_DUTY_PERCENT:.1f}%",
+            flush=True,
+        )
+        release_brake(safety.servo)
         safety.raise_if_tripped()
-        if safety.upper_limit_interrupted.is_set() or not safety.front.is_pressed:
-            raise AutoControlError(
-                "上端スイッチが5秒確認前に解除されました。"
-                "誤検知または接触不良の可能性があります"
-            )
+        safety.kill_output.off()
 
-        elapsed = time.monotonic() - detected_at
-        if elapsed >= UPPER_LIMIT_CONFIRM_SECONDS:
+        while True:
+            loop_start = time.monotonic()
+            safety.raise_if_tripped()
+            active_seconds = max(
+                0.0,
+                loop_start - attempt_started_at - cooling_seconds,
+            )
+            encoder_speed_limit_m_s = (
+                STARTUP_ENCODER_SPEED_LIMIT_M_S
+                if active_seconds < FRONT_RELEASE_RAMP_SECONDS
+                else normal_speed_limit_m_s
+            )
+            tracker.update(encoder_speed_limit_m_s)
+
+            current_position_m = abs(tracker.position_m)
+            signed_progress_m = attempt_start_position_m - current_position_m
+            if signed_progress_m < -FRONT_RELEASE_WRONG_DIRECTION_ALLOWANCE_M:
+                raise AutoControlError(
+                    "front解除動作の方向が逆です: "
+                    f"開始={attempt_start_position_m:.3f}m, "
+                    f"現在={current_position_m:.3f}m"
+                )
+            attempt_progress_m = max(0.0, signed_progress_m)
+
+            # LOWを検出したらDuty 0で停止したまま、連続時間を確認する。
+            if not safety.front.is_pressed:
+                vesc.stop_motor()
+                values = vesc.get_values()
+                check_vesc_values(values)
+                if front_low_started_at is None:
+                    front_low_started_at = loop_start
+                logger.write(
+                    values,
+                    tracker,
+                    f"FRONT_RELEASE_{attempt}",
+                    0.0,
+                    remaining_distance_m,
+                    safety,
+                    event="FRONT_RELEASE_LOW_CONFIRM",
+                )
+                if (
+                    loop_start - front_low_started_at
+                    >= FRONT_RELEASE_CONFIRM_SECONDS
+                ):
+                    values = stop_and_apply_brake(vesc, safety.servo)
+                    safety.kill_output.on()
+                    safety.set_mode("RETURN")
+                    total_release_distance_m += attempt_progress_m
+                    logger.write(
+                        values,
+                        tracker,
+                        "FRONT_RELEASED",
+                        0.0,
+                        remaining_distance_m,
+                        safety,
+                        event=f"FRONT_RELEASED_ATTEMPT_{attempt}",
+                    )
+                    print(
+                        f"[FRONT RELEASE] 試行{attempt}で解除成功。"
+                        f"解除後位置={abs(tracker.position_m):.3f}m",
+                        flush=True,
+                    )
+                    return values
+                time.sleep(1.0 / CONTROL_RATE_HZ)
+                continue
+
+            front_low_started_at = None
+
+            # 70℃で停止・冷却し、60℃以下になったら同じ試行を再開する。
+            values, cooled = cool_motor_if_needed(
+                vesc,
+                tracker,
+                safety,
+                logger,
+                values,
+                remaining_distance_m,
+            )
+            if cooled > 0:
+                cooling_seconds += cooled
+                continue
+
+            distance_reached = (
+                attempt_progress_m >= FRONT_RELEASE_STEP_DISTANCE_M
+            )
+            time_reached = active_seconds >= FRONT_RELEASE_TIMEOUT_SECONDS
+            if distance_reached or time_reached:
+                values = stop_and_apply_brake(vesc, safety.servo)
+                safety.kill_output.on()
+                total_release_distance_m += attempt_progress_m
+                logger.write(
+                    values,
+                    tracker,
+                    f"FRONT_RELEASE_{attempt}_FAILED",
+                    0.0,
+                    remaining_distance_m,
+                    safety,
+                    event=f"FRONT_RELEASE_ATTEMPT_{attempt}_FAILED",
+                )
+                print(
+                    f"[FRONT RELEASE] 試行{attempt}で解除できませんでした。"
+                    f"移動={attempt_progress_m:.3f}m, "
+                    f"運転={active_seconds:.1f}s",
+                    flush=True,
+                )
+                break
+
+            duty_magnitude = time_ramp_duty_magnitude(
+                active_seconds,
+                STARTUP_INITIAL_DUTY_PERCENT,
+                FRONT_RELEASE_MAX_DUTY_PERCENT,
+                FRONT_RELEASE_RAMP_SECONDS,
+            )
+            commanded_duty = RETURN_DUTY_SIGN * duty_magnitude
+            vesc.set_duty_percent(commanded_duty)
+            values = vesc.get_values()
+            check_vesc_values(values)
             logger.write(
                 values,
                 tracker,
-                "UPPER_LIMIT_CONFIRMED",
-                0.0,
+                f"FRONT_RELEASE_{attempt}",
+                commanded_duty,
                 remaining_distance_m,
                 safety,
-                event="UPPER_LIMIT_CONFIRMED",
             )
-            print(
-                f"[UPPER LIMIT] {elapsed:.1f}秒連続検知。自動復帰へ移行します",
-                flush=True,
-            )
-            return values
+            if loop_start >= next_status:
+                print(
+                    f"[FRONT RELEASE {attempt}] "
+                    f"移動={attempt_progress_m:.3f}/"
+                    f"{FRONT_RELEASE_STEP_DISTANCE_M:.3f}m | "
+                    f"Duty={commanded_duty:+.2f}% | "
+                    f"Motor={get_value(values, 'temp_motor_c'):.1f}℃",
+                    flush=True,
+                )
+                next_status = loop_start + 0.5
 
-        vesc.stop_motor()
-        values = vesc.get_values()
-        check_vesc_values(values)
-        tracker.update()
-        logger.write(
-            values,
-            tracker,
-            "UPPER_LIMIT_CONFIRM",
-            0.0,
-            remaining_distance_m,
-            safety,
-            event="UPPER_LIMIT_WAIT",
-        )
-        if time.monotonic() >= next_status:
+            sleep_time = (
+                1.0 / CONTROL_RATE_HZ - (time.monotonic() - loop_start)
+            )
+            if sleep_time > 0:
+                time.sleep(sleep_time)
+
+        if attempt < FRONT_RELEASE_MAX_ATTEMPTS:
             print(
-                f"[UPPER LIMIT] 連続検知 {elapsed:.1f} / "
-                f"{UPPER_LIMIT_CONFIRM_SECONDS:.1f}秒",
+                f"[FRONT RELEASE] ブレーキを保持して"
+                f"{FRONT_RELEASE_PAUSE_SECONDS:.1f}秒待機します",
                 flush=True,
             )
-            next_status = time.monotonic() + 1.0
-        time.sleep(1.0 / CONTROL_RATE_HZ)
+            time.sleep(FRONT_RELEASE_PAUSE_SECONDS)
+
+    raise AutoControlError(
+        f"FRONT_NOT_RELEASED_AFTER_{FRONT_RELEASE_MAX_ATTEMPTS}_ATTEMPTS: "
+        f"解除動作合計={total_release_distance_m:.3f}m"
+    )
 
 
 def run_motion_segment(
@@ -812,15 +969,18 @@ def run_motion_segment(
     last_progress_time = start_time
     next_status = start_time
     values = initial_values
+    normal_speed_limit_m_s = normal_encoder_speed_limit_m_s(
+        maximum_duty_percent
+    )
 
     while True:
         loop_start = time.monotonic()
         safety.raise_if_tripped()
 
-        if phase == "UP" and safety.upper_limit_event.is_set():
+        if phase == "UP" and safety.front_collision_event.is_set():
             distance_from_zero = abs(tracker.position_m)
             remaining_m = max(0.0, segment_distance_m - distance_from_zero)
-            values = confirm_upper_limit_and_stop(
+            values = release_front_collision(
                 vesc,
                 tracker,
                 safety,
@@ -828,15 +988,34 @@ def run_motion_segment(
                 values,
                 remaining_m,
             )
-            return values, "UPPER_LIMIT"
+            return values, "FRONT_COLLISION"
 
-        tracker.update()
+        active_seconds = max(0.0, loop_start - start_time - paused_seconds)
+        distance_before_update_m = abs(tracker.position_m)
+        if return_to_zero:
+            progress_before_update_m = max(
+                0.0,
+                start_distance_from_zero - distance_before_update_m,
+            )
+        else:
+            progress_before_update_m = distance_before_update_m
+
+        # MIN Dutyへ達し、かつ5 mm進むまでは固定上限を使う。
+        startup_limit_active = (
+            active_seconds < STARTUP_RAMP_SECONDS
+            or progress_before_update_m < STARTUP_EXIT_DISTANCE_M
+        )
+        encoder_speed_limit_m_s = (
+            STARTUP_ENCODER_SPEED_LIMIT_M_S
+            if startup_limit_active
+            else normal_speed_limit_m_s
+        )
+        tracker.update(encoder_speed_limit_m_s)
 
         distance_from_zero = abs(tracker.position_m)
         if return_to_zero:
             remaining_m = distance_from_zero
             progress_m = max(0.0, start_distance_from_zero - remaining_m)
-            safety.check_upper_release_during_return(progress_m)
             if remaining_m > start_distance_from_zero + WRONG_DIRECTION_ALLOWANCE_M:
                 raise AutoControlError(
                     "復帰方向が逆です。初期位置から離れています: "
@@ -847,10 +1026,6 @@ def run_motion_segment(
             remaining_m = max(0.0, segment_distance_m - progress_m)
 
         if remaining_m <= tolerance_m:
-            if return_to_zero and safety.upper_release_pending():
-                raise AutoControlError(
-                    "初期位置付近まで復帰しても上端スイッチが解除されません"
-                )
             values = stop_and_apply_brake(vesc, safety.servo)
             logger.write(
                 values,
@@ -875,7 +1050,6 @@ def run_motion_segment(
                 f"エンコーダー位置が{STALL_TIMEOUT_SECONDS:.1f}秒以上進んでいません"
             )
 
-        active_seconds = loop_start - start_time - paused_seconds
         if active_seconds > timeout_seconds:
             raise AutoControlError(
                 f"制限時間超過: {active_seconds:.1f}s > {timeout_seconds:.1f}s "
@@ -894,6 +1068,10 @@ def run_motion_segment(
         if cooling_seconds > 0:
             # 冷却待機時間を停止判定へ含めず、再開直後の誤検知も防ぐ。
             last_progress_time = time.monotonic()
+            if phase == "UP" and safety.front_collision_event.is_set():
+                # 冷却中にfrontを検知した場合はDutyを再指令せず、
+                # 次のループで衝突解除処理へ移る。
+                continue
 
         duty_magnitude = startup_trapezoid_duty_magnitude(
             progress_m,
@@ -982,11 +1160,18 @@ def prompt_target_distance() -> float | None:
         DRIVE_WHEEL_DIAMETER_M,
         ENCODER_PPR,
         ENCODER_QUADRATURE,
+        ENCODER_TO_DRIVE_RATIO,
     )
     tolerance_m = effective_tolerance_m(
         target_distance_m,
         MAX_POSITION_TOLERANCE_M,
         POSITION_TOLERANCE_RATIO,
+    )
+    up_encoder_limit_m_s = normal_encoder_speed_limit_m_s(
+        UP_MAX_DUTY_PERCENT
+    )
+    return_encoder_limit_m_s = normal_encoder_speed_limit_m_s(
+        RETURN_MAX_DUTY_PERCENT
     )
     print("-" * 64)
     print(f"目標距離          : {target_distance_m:.3f} m")
@@ -1010,18 +1195,37 @@ def prompt_target_distance() -> float | None:
         f"{STARTUP_EXIT_DISTANCE_M * 1000:.1f} mm移動後に距離台形制御へ移行"
     )
     print(
-        "エンコーダ異常判定: "
-        f"{MAX_VALID_ENCODER_SPEED_M_S * ENCODER_DELTA_SAFETY_MARGIN:.2f} m/s超で停止"
+        "始動速度上限      : "
+        f"固定 {STARTUP_ENCODER_SPEED_LIMIT_M_S:.2f} m/s"
+    )
+    print(
+        "走行速度上限      : "
+        f"上昇 {up_encoder_limit_m_s:.2f} / "
+        f"復帰 {return_encoder_limit_m_s:.2f} m/s（MaxDuty連動）"
+    )
+    print(
+        "駆動減速比        : "
+        f"{MOTOR_TO_DRIVE_RATIO:.4f}"
+        f"（{DRIVE_PULLEY_TEETH}/{MOTOR_PULLEY_TEETH}）"
     )
     print(f"加速/減速距離     : {ACCELERATION_DISTANCE_M:.2f} / {DECELERATION_DISTANCE_M:.2f} m")
     print(f"到着後待機        : {GOAL_WAIT_SECONDS:.1f} s")
     print(
-        f"上端front         : {BUMPER_CONFIRM_SECONDS:.1f}秒で停止、"
-        f"{UPPER_LIMIT_CONFIRM_SECONDS:.1f}秒連続検知で自動復帰"
+        f"front衝突         : {BUMPER_CONFIRM_SECONDS:.1f}秒で停止、"
+        f"{FRONT_RELEASE_STEP_DISTANCE_M:.2f}mずつ最大"
+        f"{FRONT_RELEASE_MAX_ATTEMPTS}回解除を試行"
+    )
+    print(
+        "front解除Duty     : "
+        f"最大{FRONT_RELEASE_MAX_DUTY_PERCENT:.2f}%、解除後は初期位置へ復帰"
     )
     print(
         f"下端back          : {BUMPER_CONFIRM_SECONDS:.1f}秒連続検知で安全停止"
         "（自動復帰なし）"
+    )
+    print(
+        f"モーター温度      : {MOTOR_TEMPERATURE_PAUSE_C:.0f}℃で待機、"
+        f"{MOTOR_TEMPERATURE_RESUME_C:.0f}℃以下で同じ処理を再開"
     )
     print("停止地点から起動時の相対0 mまで自動的に戻ります")
     print("重要: auto時はVESC ToolをUART、またはPPM Control TypeをOffにしてください")
@@ -1073,7 +1277,7 @@ def main() -> int:
         kill_output = stack.enter_context(
             DigitalOutputDevice(
                 VESC_KILL_GPIO,
-                active_high=True,
+                active_high=VESC_KILL_ACTIVE_HIGH,
                 initial_value=True,
             )
         )
@@ -1090,14 +1294,14 @@ def main() -> int:
         front = stack.enter_context(
             Button(
                 FRONT_BUMPER_GPIO,
-                pull_up=False,
+                pull_up=BUMPER_PULL_UP,
                 bounce_time=INPUT_BOUNCE_SECONDS,
             )
         )
         back = stack.enter_context(
             Button(
                 BACK_BUMPER_GPIO,
-                pull_up=False,
+                pull_up=BUMPER_PULL_UP,
                 bounce_time=INPUT_BOUNCE_SECONDS,
             )
         )
@@ -1105,7 +1309,7 @@ def main() -> int:
             DigitalInputDevice(
                 EMERGENCY_GPIO,
                 pull_up=None,
-                active_state=False,
+                active_state=EMERGENCY_ACTIVE_STATE,
                 bounce_time=INPUT_BOUNCE_SECONDS,
             )
         )
@@ -1129,7 +1333,10 @@ def main() -> int:
 
             # 指定どおり、実行時にブレーキを解除してから距離を入力する。
             release_brake(servo)
-            print("ブレーキを110°へ解除しました。VESC Killは確認完了までHIGHです")
+            print(
+                f"ブレーキを{BRAKE_RELEASED_ANGLE_DEGREES:.0f}°へ解除しました。"
+                "VESC Killは確認完了までHIGHです"
+            )
             target_distance_m = prompt_target_distance()
             safety.raise_if_tripped()
             if target_distance_m is None:
@@ -1140,6 +1347,7 @@ def main() -> int:
                 DRIVE_WHEEL_DIAMETER_M,
                 ENCODER_PPR,
                 ENCODER_QUADRATURE,
+                ENCODER_TO_DRIVE_RATIO,
             )
             tolerance_m = effective_tolerance_m(
                 target_distance_m,
@@ -1200,9 +1408,10 @@ def main() -> int:
                 last_values,
             )
             stopped_position_m = abs(tracker.position_m)
-            if up_stop_reason == "UPPER_LIMIT":
+            if up_stop_reason == "FRONT_COLLISION":
                 print(
-                    f"上端停止地点 {stopped_position_m:.3f}m から復帰します"
+                    f"front解除後の位置 {stopped_position_m:.3f}m から"
+                    "初期位置へ復帰します"
                 )
             else:
                 safety.set_mode("NORMAL")
@@ -1230,10 +1439,7 @@ def main() -> int:
                 POSITION_TOLERANCE_RATIO,
             )
             logger.tolerance_m = return_tolerance_m
-            if up_stop_reason == "UPPER_LIMIT":
-                safety.prepare_return_from_upper()
-            else:
-                safety.set_mode("RETURN")
+            safety.set_mode("RETURN")
             release_brake(servo)
             safety.raise_if_tripped()
             kill_output.off()

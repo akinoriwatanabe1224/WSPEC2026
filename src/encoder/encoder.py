@@ -13,6 +13,21 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from config import (  # noqa: E402
+    ENCODER_COUNT_ENABLE_GPIO,
+    ENCODER_INTERRUPT_GPIO,
+    ENCODER_PPR,
+    ENCODER_QUADRATURE,
+    ENCODER_SPI_BUS,
+    ENCODER_SPI_DEVICE,
+    ENCODER_SPI_SPEED_HZ,
+)
 
 import spidev
 from gpiozero import DigitalOutputDevice
@@ -29,17 +44,17 @@ class Encoder:
     READ_STR = 0x70
     CLEAR_CNTR = 0x20
 
-    DEFAULT_COUNT_ENABLE_GPIO = 26
-    INTERRUPT_GPIO = 19
-    DEFAULT_PPR = 5120
+    DEFAULT_COUNT_ENABLE_GPIO = ENCODER_COUNT_ENABLE_GPIO
+    INTERRUPT_GPIO = ENCODER_INTERRUPT_GPIO
+    DEFAULT_PPR = ENCODER_PPR
 
     def __init__(
         self,
         count_enable_gpio: int = DEFAULT_COUNT_ENABLE_GPIO,
-        bus: int = 0,
-        device: int = 0,
-        spi_speed: int = 500_000,
-        quadrature: int = 4,
+        bus: int = ENCODER_SPI_BUS,
+        device: int = ENCODER_SPI_DEVICE,
+        spi_speed: int = ENCODER_SPI_SPEED_HZ,
+        quadrature: int = ENCODER_QUADRATURE,
     ) -> None:
         """Initialize the counter.
 
@@ -166,21 +181,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--enable-gpio",
         type=int,
         default=Encoder.DEFAULT_COUNT_ENABLE_GPIO,
-        help="BCM GPIO connected to Counter Click CNT_EN (default: 26)",
+        help=(
+            "BCM GPIO connected to Counter Click CNT_EN "
+            f"(default: {Encoder.DEFAULT_COUNT_ENABLE_GPIO})"
+        ),
     )
     parser.add_argument("--interval", type=float, default=0.1)
     parser.add_argument(
         "--ppr",
         type=int,
         default=Encoder.DEFAULT_PPR,
-        help="encoder pulses per revolution (default: 5120 for AMT10E2-V)",
+        help=(
+            "encoder pulses per revolution "
+            f"(default: {Encoder.DEFAULT_PPR})"
+        ),
     )
     parser.add_argument("--zero", action="store_true")
     parser.add_argument(
         "--quadrature",
         type=int,
         choices=(1, 2, 4),
-        default=4,
+        default=ENCODER_QUADRATURE,
     )
     return parser
 

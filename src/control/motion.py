@@ -9,14 +9,94 @@ def counts_per_meter(
     wheel_diameter_m: float,
     encoder_ppr: int,
     quadrature: int,
+    encoder_to_drive_ratio: float = 1.0,
 ) -> float:
     """駆動輪が1 m進むときのエンコーダーカウント数を返す。"""
 
     if wheel_diameter_m <= 0:
         raise ValueError("wheel_diameter_m must be positive")
-    if encoder_ppr <= 0 or quadrature <= 0:
+    if encoder_ppr <= 0 or quadrature <= 0 or encoder_to_drive_ratio <= 0:
         raise ValueError("encoder resolution must be positive")
-    return encoder_ppr * quadrature / (math.pi * wheel_diameter_m)
+    return (
+        encoder_ppr
+        * quadrature
+        * encoder_to_drive_ratio
+        / (math.pi * wheel_diameter_m)
+    )
+
+
+def theoretical_drive_speed_m_s(
+    motor_kv_rpm_per_v: float,
+    battery_voltage_v: float,
+    maximum_duty_percent: float,
+    motor_to_drive_ratio: float,
+    wheel_diameter_m: float,
+) -> float:
+    """モーター仕様と最大Dutyから駆動輪の無負荷理論速度を求める。"""
+
+    if motor_kv_rpm_per_v <= 0 or battery_voltage_v <= 0:
+        raise ValueError("motor and battery settings must be positive")
+    if not 0 <= maximum_duty_percent <= 100:
+        raise ValueError("maximum_duty_percent must be between 0 and 100")
+    if motor_to_drive_ratio <= 0 or wheel_diameter_m <= 0:
+        raise ValueError("drive settings must be positive")
+
+    motor_rpm = (
+        motor_kv_rpm_per_v
+        * battery_voltage_v
+        * maximum_duty_percent
+        / 100.0
+    )
+    drive_rpm = motor_rpm / motor_to_drive_ratio
+    return drive_rpm * math.pi * wheel_diameter_m / 60.0
+
+
+def dynamic_encoder_speed_limit_m_s(
+    motor_kv_rpm_per_v: float,
+    battery_voltage_v: float,
+    maximum_duty_percent: float,
+    motor_to_drive_ratio: float,
+    wheel_diameter_m: float,
+    minimum_speed_limit_m_s: float,
+    safety_margin: float,
+) -> float:
+    """MaxDuty連動の速度上限を求め、始動用の最低上限を保証する。"""
+
+    if minimum_speed_limit_m_s <= 0 or safety_margin < 1:
+        raise ValueError("encoder speed limit settings are invalid")
+    theoretical_speed = theoretical_drive_speed_m_s(
+        motor_kv_rpm_per_v,
+        battery_voltage_v,
+        maximum_duty_percent,
+        motor_to_drive_ratio,
+        wheel_diameter_m,
+    )
+    return max(
+        minimum_speed_limit_m_s,
+        theoretical_speed * safety_margin,
+    )
+
+
+def time_ramp_duty_magnitude(
+    active_seconds: float,
+    initial_duty_percent: float,
+    maximum_duty_percent: float,
+    ramp_seconds: float,
+) -> float:
+    """経過時間に応じてDuty絶対値を初期値から最大値まで増加させる。"""
+
+    if not 0 <= initial_duty_percent <= maximum_duty_percent <= 100:
+        raise ValueError("invalid time-ramp duty setting")
+    if ramp_seconds < 0:
+        raise ValueError("ramp_seconds must not be negative")
+    ramp_factor = (
+        min(1.0, max(0.0, active_seconds) / ramp_seconds)
+        if ramp_seconds > 0
+        else 1.0
+    )
+    return initial_duty_percent + (
+        maximum_duty_percent - initial_duty_percent
+    ) * ramp_factor
 
 
 def distance_from_counts(counts: int, counts_per_m: float) -> float:

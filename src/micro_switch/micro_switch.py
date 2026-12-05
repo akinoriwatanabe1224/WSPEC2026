@@ -1,22 +1,33 @@
 """前後バンパーのマイクロスイッチとVESC Kill出力を確認する。
 
 スイッチは3.3 VをCOM、NOをGPIOへ接続し、内部プルダウンを使用する。
-前後どちらかが0.5秒連続で押された場合にGPIO21をHIGHにし、確認済みの
-スイッチを離すとLOWへ戻す。VESC ToolはKill Switch ModeをADC2 Highに設定する。
+前後どちらかが設定時間連続で押された場合にVESC KillをHIGHにし、確認済みの
+スイッチを離すとLOWへ戻す。GPIOと確認時間はconfig.pyから読み込む。
 """
 
 from __future__ import annotations
 
+import sys
 import time
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from config import (  # noqa: E402
+    BACK_BUMPER_GPIO as BACK_GPIO,
+    BUMPER_BOUNCE_SECONDS as BOUNCE_TIME_SECONDS,
+    BUMPER_CONFIRM_SECONDS,
+    BUMPER_PULL_UP,
+    FRONT_BUMPER_GPIO as FRONT_GPIO,
+    VESC_KILL_ACTIVE_HIGH,
+    VESC_KILL_GPIO,
+)
 
 from gpiozero import Button, DigitalOutputDevice
 
 
-FRONT_GPIO = 23
-BACK_GPIO = 24
-VESC_KILL_GPIO = 21
-BOUNCE_TIME_SECONDS = 0.05
-BUMPER_CONFIRM_SECONDS = 0.5
 POLL_INTERVAL_SECONDS = 0.02
 
 
@@ -48,24 +59,24 @@ def main() -> int:
 
     front = Button(
         FRONT_GPIO,
-        pull_up=False,
+        pull_up=BUMPER_PULL_UP,
         bounce_time=BOUNCE_TIME_SECONDS,
     )
     back = Button(
         BACK_GPIO,
-        pull_up=False,
+        pull_up=BUMPER_PULL_UP,
         bounce_time=BOUNCE_TIME_SECONDS,
     )
     # 初期化中はVESCを動かさないため、KillをHIGHから開始する。
     kill_output = DigitalOutputDevice(
         VESC_KILL_GPIO,
-        active_high=True,
+        active_high=VESC_KILL_ACTIVE_HIGH,
         initial_value=True,
     )
 
     print("Bumper microswitch test")
-    print("Front: BCM GPIO23 / Back: BCM GPIO24")
-    print("VESC Kill: BCM GPIO21 / physical pin 40")
+    print(f"Front: BCM GPIO{FRONT_GPIO} / Back: BCM GPIO{BACK_GPIO}")
+    print(f"VESC Kill: BCM GPIO{VESC_KILL_GPIO}")
     print("Active HIGH with internal pull-down")
     print(f"Kill condition: HIGH continuously for {BUMPER_CONFIRM_SECONDS:.1f} s")
     print("Press Ctrl+C to stop")
