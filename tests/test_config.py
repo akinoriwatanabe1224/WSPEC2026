@@ -4,6 +4,9 @@ import config
 
 
 class RobotConfigTests(unittest.TestCase):
+    def test_vesc_kill_uses_verified_gpio20(self) -> None:
+        self.assertEqual(config.VESC_KILL_GPIO, 20)
+
     def test_current_climber_drive_ratio(self) -> None:
         self.assertAlmostEqual(config.MOTOR_TO_DRIVE_RATIO, 57.0 / 17.0)
 

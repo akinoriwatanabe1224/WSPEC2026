@@ -8,10 +8,10 @@
 from __future__ import annotations
 
 
-# GPIO番号はBCM番号。GPIO21は物理ピン40。
+# GPIO番号はBCM番号。VESC KillのGPIO20は物理ピン38。
 EMERGENCY_GPIO = 12
 SERVO_GPIO = 13
-VESC_KILL_GPIO = 21
+VESC_KILL_GPIO = 20
 FRONT_BUMPER_GPIO = 23
 BACK_BUMPER_GPIO = 24
 

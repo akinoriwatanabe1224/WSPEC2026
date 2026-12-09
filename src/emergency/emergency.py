@@ -10,7 +10,7 @@ Expected wiring::
 
 EM解除時はGPIO12が約3.2 VのHIGHになる。EMを押す、または5 V側の
 配線が切れると18 kOhmでLOWになり、非常停止として扱う。非常停止中
-だけGPIO21をHIGHにし、EMを解除するとLOWへ戻す。
+だけGPIO20をHIGHにし、EMを解除するとLOWへ戻す。
 """
 
 from __future__ import annotations

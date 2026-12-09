@@ -134,13 +134,13 @@ with Encoder() as encoder:
 
 ## 安全入力とVESC Kill
 
-VESCのADC2 Kill入力はBCM GPIO21（物理ピン40）から制御します。VESC Toolは`Kill Switch Mode = ADC2 High`に設定してください。
+VESCのADC2 Kill入力はBCM GPIO20（物理ピン38）から制御します。VESC Toolは`Kill Switch Mode = ADC2 High`に設定してください。
 
 | 機能 | BCM GPIO | 物理ピン | 論理 |
 |---|---:|---:|---|
 | EM入力 | 12 | 32 | 通常HIGH、非常停止LOW |
 | ブレーキサーボ | 13 | 33 | 110°解除、0°作動 |
-| VESC Kill | 21 | 40 | HIGH停止、LOW許可 |
+| VESC Kill | 20 | 38 | HIGH停止、LOW許可 |
 | front／上端 | 23 | 16 | 押下HIGH |
 | back／下端 | 24 | 18 | 押下HIGH |
 
@@ -153,7 +153,7 @@ python3 -m src.emergency.emergency
 
 ## manual運転
 
-manual運転ではモーター指令をVESCのPPM入力に任せ、プログラムはEM・バンパー、機械ブレーキ、VESCテレメトリ、エンコーダー、CSV保存を担当します。EMは即時、front/backバンパーはHIGHが0.5秒連続した場合に、GPIO21をHIGHにしてブレーキを0°へ動かし、再起動まで停止をラッチします。
+manual運転ではモーター指令をVESCのPPM入力に任せ、プログラムはEM・バンパー、機械ブレーキ、VESCテレメトリ、エンコーダー、CSV保存を担当します。EMは即時、front/backバンパーはHIGHが0.5秒連続した場合に、GPIO20をHIGHにしてブレーキを0°へ動かし、再起動まで停止をラッチします。
 
 VESC Toolは`APP to Use = PPM and UART`にします。manualプログラムからDuty指令は送りません。
 
