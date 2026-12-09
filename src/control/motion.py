@@ -233,6 +233,20 @@ def distance_from_counts(counts: int, counts_per_m: float) -> float:
     return counts / counts_per_m
 
 
+def return_origin_reached(
+    start_position_m: float,
+    current_position_m: float,
+    tolerance_m: float,
+) -> bool:
+    """復帰開始側の原点許容範囲へ入るか、原点を通過したか判定する。"""
+
+    if tolerance_m < 0:
+        raise ValueError("tolerance_m must not be negative")
+    if start_position_m >= 0:
+        return current_position_m <= tolerance_m
+    return current_position_m >= -tolerance_m
+
+
 def encoder_speed_m_s(
     delta_counts: int,
     counts_per_m: float,

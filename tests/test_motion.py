@@ -6,6 +6,7 @@ from src.control.motion import (
     dynamic_encoder_speed_limit_m_s,
     encoder_delta_limit_counts,
     encoder_speed_m_s,
+    return_origin_reached,
     slew_limited_duty_magnitude,
     startup_trapezoid_duty_magnitude,
     theoretical_drive_speed_m_s,
@@ -232,6 +233,22 @@ class EncoderDeltaLimitTests(unittest.TestCase):
             safety_margin=1.0,
         )
         self.assertGreater(30000, allowed_delta)
+
+
+class ReturnOriginTests(unittest.TestCase):
+    def test_positive_start_stops_inside_tolerance(self) -> None:
+        self.assertTrue(return_origin_reached(1.0, 0.04, 0.05))
+
+    def test_positive_start_stops_after_crossing_zero(self) -> None:
+        self.assertTrue(return_origin_reached(1.0, -0.10, 0.05))
+
+    def test_positive_start_keeps_running_before_tolerance(self) -> None:
+        self.assertFalse(return_origin_reached(1.0, 0.06, 0.05))
+
+    def test_negative_start_is_symmetric(self) -> None:
+        self.assertTrue(return_origin_reached(-1.0, -0.04, 0.05))
+        self.assertTrue(return_origin_reached(-1.0, 0.10, 0.05))
+        self.assertFalse(return_origin_reached(-1.0, -0.06, 0.05))
 
 
 if __name__ == "__main__":

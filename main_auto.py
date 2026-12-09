@@ -56,7 +56,7 @@ from src.control.motion import (
     dynamic_encoder_speed_limit_m_s,
     encoder_delta_limit_counts,
     encoder_speed_m_s,
-    effective_tolerance_m,
+    return_origin_reached,
     slew_limited_duty_magnitude,
     theoretical_peak_duty_percent,
     time_ramp_duty_magnitude,
@@ -79,9 +79,9 @@ from src.motor_controller.vesc_usb.vesc_usb import VescUsb, list_serial_ports
 # =============================================================================
 
 # 上昇時の最大Duty。通常運転では時間基準でこの値まで上げる。
-UP_MAX_DUTY_PERCENT = 10.0
+UP_MAX_DUTY_PERCENT = 20.0
 # 初期位置へ復帰するときの最大Duty。
-RETURN_MAX_DUTY_PERCENT = 10.0
+RETURN_MAX_DUTY_PERCENT = 20.0
 
 # 通常運転は2%から開始し、20%/s（20Hzなら約1%/0.05s）で変化させる。
 STARTUP_INITIAL_DUTY_PERCENT = 2.0
@@ -97,9 +97,8 @@ DUTY_RAMP_DISTANCE_CORRECTION_FACTOR = 1.0
 # 5 mm移動するまでは、エンコーダー異常判定に始動用の固定上限を使う。
 STARTUP_ENCODER_LIMIT_EXIT_DISTANCE_M = 0.005
 
-# 到着許容差は最大50 cm。ただし短距離では目標距離の5%まで小さくする。
-MAX_POSITION_TOLERANCE_M = 0.50
-POSITION_TOLERANCE_RATIO = 0.05
+# 復帰は原点手前で止めず、相対0 mへ到達または通過してから停止する。
+RETURN_ORIGIN_TOLERANCE_M = 0.0
 
 # 上昇後にブレーキを掛けて待つ時間。
 GOAL_WAIT_SECONDS = 5.0
@@ -117,6 +116,11 @@ MINIMUM_SEGMENT_TIMEOUT_SECONDS = 10.0
 # モーターKV、満充電電圧、減速比、駆動輪径から動的に求める。
 STARTUP_ENCODER_SPEED_LIMIT_M_S = 1.50
 ENCODER_SPEED_SAFETY_MARGIN = 1.5
+# 速度上限を超える値はすぐ停止せず、短間隔で3回まで再読する。
+# 元の正常範囲へ戻った読取りが2回続けば、最初の値だけをノイズとして破棄する。
+ENCODER_ANOMALY_RETRY_COUNT = 3
+ENCODER_ANOMALY_REQUIRED_VALID_READS = 2
+ENCODER_ANOMALY_RETRY_DELAY_SECONDS = 0.001
 BASELINE_SAMPLE_COUNT = 10
 BASELINE_MAX_DELTA_COUNTS = 200
 STALL_TIMEOUT_SECONDS = 3.0
@@ -417,10 +421,10 @@ class EncoderTracker:
         self,
         maximum_speed_m_s: float = STARTUP_ENCODER_SPEED_LIMIT_M_S,
     ) -> None:
-        """1回読み取り、瞬間的に不可能な変化を異常として拒否する。"""
+        """カウントを読み、単発ノイズは再読で除外して継続異常だけ拒否する。"""
 
-        now = time.monotonic()
         current = self.encoder.read_count()
+        now = time.monotonic()
         dt = max(now - self.last_time, 1.0 / CONTROL_RATE_HZ)
         delta = Encoder.count_difference(current, self.raw_count)
         allowed = encoder_delta_limit_counts(
@@ -430,16 +434,108 @@ class EncoderTracker:
             1.0,
         )
         if abs(delta) > allowed:
-            measured_speed_m_s = abs(
-                encoder_speed_m_s(delta, self.counts_per_m, dt)
-            )
-            raise AutoControlError(
-                "エンコーダー異常値: "
-                f"前回={self.raw_count}, 今回={current}, 差分={delta}, "
-                f"許容差分={allowed:.0f}, "
-                f"推定速度={measured_speed_m_s:.3f}m/s, "
-                f"許容速度={maximum_speed_m_s:.3f}m/s"
-            )
+            first_bad_count = current
+            first_bad_delta = delta
+            first_bad_allowed = allowed
+            retry_details: list[tuple[int, int, float]] = []
+            previous_valid_count: int | None = None
+            previous_valid_time: float | None = None
+            consecutive_valid_reads = 0
+            accepted = False
+
+            for _ in range(ENCODER_ANOMALY_RETRY_COUNT):
+                if ENCODER_ANOMALY_RETRY_DELAY_SECONDS > 0:
+                    time.sleep(ENCODER_ANOMALY_RETRY_DELAY_SECONDS)
+
+                retry_count = self.encoder.read_count()
+                retry_time = time.monotonic()
+                retry_dt = max(
+                    retry_time - self.last_time,
+                    1.0 / CONTROL_RATE_HZ,
+                )
+                retry_delta = Encoder.count_difference(
+                    retry_count,
+                    self.raw_count,
+                )
+                retry_allowed = encoder_delta_limit_counts(
+                    maximum_speed_m_s,
+                    self.counts_per_m,
+                    retry_dt,
+                    1.0,
+                )
+                retry_details.append(
+                    (retry_count, retry_delta, retry_allowed)
+                )
+
+                if abs(retry_delta) > retry_allowed:
+                    previous_valid_count = None
+                    previous_valid_time = None
+                    consecutive_valid_reads = 0
+                    continue
+
+                if previous_valid_count is not None and previous_valid_time is not None:
+                    pair_dt = max(retry_time - previous_valid_time, 1e-6)
+                    pair_delta = Encoder.count_difference(
+                        retry_count,
+                        previous_valid_count,
+                    )
+                    pair_allowed = encoder_delta_limit_counts(
+                        maximum_speed_m_s,
+                        self.counts_per_m,
+                        pair_dt,
+                        1.0,
+                    )
+                    if abs(pair_delta) <= pair_allowed:
+                        consecutive_valid_reads += 1
+                    else:
+                        consecutive_valid_reads = 1
+                else:
+                    consecutive_valid_reads = 1
+
+                previous_valid_count = retry_count
+                previous_valid_time = retry_time
+                if (
+                    consecutive_valid_reads
+                    >= ENCODER_ANOMALY_REQUIRED_VALID_READS
+                ):
+                    current = retry_count
+                    now = retry_time
+                    dt = retry_dt
+                    delta = retry_delta
+                    allowed = retry_allowed
+                    accepted = True
+                    break
+
+            if accepted:
+                retry_values = ", ".join(
+                    str(value) for value, _, _ in retry_details
+                )
+                print(
+                    "[ENCODER WARNING] 単発の異常読取りを破棄: "
+                    f"異常値={first_bad_count}, 再読=[{retry_values}], "
+                    f"採用値={current}",
+                    flush=True,
+                )
+            else:
+                measured_speed_m_s = abs(
+                    encoder_speed_m_s(
+                        first_bad_delta,
+                        self.counts_per_m,
+                        dt,
+                    )
+                )
+                retry_text = ", ".join(
+                    f"{value}(差分={retry_delta},許容={retry_allowed:.0f})"
+                    for value, retry_delta, retry_allowed in retry_details
+                )
+                raise AutoControlError(
+                    "エンコーダー異常値（再読でも復帰せず）: "
+                    f"前回={self.raw_count}, 最初={first_bad_count}, "
+                    f"差分={first_bad_delta}, 許容差分={first_bad_allowed:.0f}, "
+                    f"推定速度={measured_speed_m_s:.3f}m/s, "
+                    f"許容速度={maximum_speed_m_s:.3f}m/s, "
+                    f"再読=[{retry_text}]"
+                )
 
         self.relative_count += delta
         self.raw_count = current
@@ -579,8 +675,8 @@ def validate_settings() -> None:
         raise ValueError("始動判定距離は0以上にしてください")
     if UP_DUTY_SIGN not in (-1.0, 1.0) or RETURN_DUTY_SIGN != -UP_DUTY_SIGN:
         raise ValueError("上昇Dutyと復帰Dutyは逆符号にしてください")
-    if not 0 < POSITION_TOLERANCE_RATIO <= 1:
-        raise ValueError("POSITION_TOLERANCE_RATIOは0より大きく1以下です")
+    if RETURN_ORIGIN_TOLERANCE_M < 0:
+        raise ValueError("復帰原点判定幅は0以上にしてください")
     if MOTOR_TEMPERATURE_RESUME_C >= MOTOR_TEMPERATURE_PAUSE_C:
         raise ValueError("温度再開値は一時停止値より低くしてください")
     if ESTIMATED_SPEED_M_S <= 0 or TIME_SAFETY_FACTOR < 1:
@@ -589,6 +685,12 @@ def validate_settings() -> None:
         raise ValueError("制御周期とエンコーダー最大速度は正にしてください")
     if ENCODER_SPEED_SAFETY_MARGIN < 1:
         raise ValueError("エンコーダー速度安全率は1以上にしてください")
+    if ENCODER_ANOMALY_RETRY_COUNT < ENCODER_ANOMALY_REQUIRED_VALID_READS:
+        raise ValueError("エンコーダー再読回数は正常確認回数以上にしてください")
+    if ENCODER_ANOMALY_REQUIRED_VALID_READS < 2:
+        raise ValueError("エンコーダー正常確認回数は2回以上にしてください")
+    if ENCODER_ANOMALY_RETRY_DELAY_SECONDS < 0:
+        raise ValueError("エンコーダー再読待ち時間は0以上にしてください")
     if BUMPER_STARTUP_DELAY_SECONDS < 0:
         raise ValueError("バンパー監視開始待ち時間は0以上にしてください")
     if BUMPER_CONFIRM_SECONDS < 0:
@@ -1007,7 +1109,8 @@ def run_motion_segment(
         MINIMUM_SEGMENT_TIMEOUT_SECONDS,
         segment_distance_m / ESTIMATED_SPEED_M_S * TIME_SAFETY_FACTOR,
     )
-    start_distance_from_zero = abs(tracker.position_m)
+    start_position_from_zero = tracker.position_m
+    start_distance_from_zero = abs(start_position_from_zero)
     best_progress_m = 0.0
     last_progress_time = start_time
     next_status = start_time
@@ -1060,11 +1163,24 @@ def run_motion_segment(
         )
         tracker.update(encoder_speed_limit_m_s)
 
-        distance_from_zero = abs(tracker.position_m)
+        current_position_m = tracker.position_m
+        distance_from_zero = abs(current_position_m)
+        origin_reached = False
         if return_to_zero:
+            # 高速で原点をまたいでも停止判定を取りこぼさないよう、
+            # 開始位置と同じ側の許容範囲へ入るか原点を通過したら到着とする。
+            origin_reached = return_origin_reached(
+                start_position_from_zero,
+                current_position_m,
+                tolerance_m,
+            )
             remaining_m = distance_from_zero
             progress_m = max(0.0, start_distance_from_zero - remaining_m)
-            if remaining_m > start_distance_from_zero + WRONG_DIRECTION_ALLOWANCE_M:
+            if (
+                not origin_reached
+                and remaining_m
+                > start_distance_from_zero + WRONG_DIRECTION_ALLOWANCE_M
+            ):
                 raise AutoControlError(
                     "復帰方向が逆です。初期位置から離れています: "
                     f"開始={start_distance_from_zero:.3f}m, 現在={remaining_m:.3f}m"
@@ -1073,7 +1189,9 @@ def run_motion_segment(
             progress_m = distance_from_zero
             remaining_m = max(0.0, segment_distance_m - progress_m)
 
-        if remaining_m <= tolerance_m:
+        # 復帰は低Dutyで原点手前に止まらないよう、減速せず原点まで進む。
+        # 原点へ到達した時点でDuty 0を確認し、機械ブレーキを掛ける。
+        if return_to_zero and origin_reached:
             values = stop_and_apply_brake(vesc, safety.servo)
             logger.write(
                 values,
@@ -1082,21 +1200,23 @@ def run_motion_segment(
                 0.0,
                 remaining_m,
                 safety,
-                event=f"{phase}_GOAL",
+                event=f"{phase}_ORIGIN",
             )
             print(
-                f"[{phase}] 到着: 位置={tracker.position_m:.3f}m, "
-                f"残り={remaining_m:.3f}m"
+                f"[{phase}] 原点到着: 位置={tracker.position_m:.3f}m"
             )
-            return values, "DISTANCE_GOAL"
+            return values, "ORIGIN_REACHED"
 
-        if progress_m >= best_progress_m + STALL_PROGRESS_M:
-            best_progress_m = progress_m
-            last_progress_time = loop_start
-        elif loop_start - last_progress_time > STALL_TIMEOUT_SECONDS:
-            raise AutoControlError(
-                f"エンコーダー位置が{STALL_TIMEOUT_SECONDS:.1f}秒以上進んでいません"
-            )
+        # 上昇の減速開始後は、位置を追い込まずDuty 0まで下げ切る。
+        # そのため、この短い区間では停止判定を使わない。
+        if return_to_zero or not deceleration_latched:
+            if progress_m >= best_progress_m + STALL_PROGRESS_M:
+                best_progress_m = progress_m
+                last_progress_time = loop_start
+            elif loop_start - last_progress_time > STALL_TIMEOUT_SECONDS:
+                raise AutoControlError(
+                    f"エンコーダー位置が{STALL_TIMEOUT_SECONDS:.1f}秒以上進んでいません"
+                )
 
         if active_seconds > timeout_seconds:
             raise AutoControlError(
@@ -1125,36 +1245,39 @@ def run_motion_segment(
                 # 次のループで衝突解除処理へ移る。
                 continue
 
-        # 現在Dutyから0%へ下げる間の理論走行距離を毎周期計算する。
-        # 短距離ではMax Duty到達前に条件を満たし、そのDutyを頂点とする
-        # 三角プロファイルになる。一度減速へ入ったら再加速はしない。
-        ramp_voltage_v = ramp_calculation_voltage_v(values)
-        required_deceleration_distance_m = theoretical_ramp_distance_m(
-            current_duty_magnitude,
-            0.0,
-            DUTY_RAMP_DOWN_PERCENT_PER_SECOND,
-            ramp_voltage_v,
-        )
         deceleration_started_this_loop = False
-        if (
-            not deceleration_latched
-            and remaining_m
-            <= tolerance_m + required_deceleration_distance_m
-        ):
-            deceleration_latched = True
-            deceleration_started_this_loop = True
-            print(
-                f"[{phase}] 理論減速開始: 残り={remaining_m:.3f}m、"
-                f"必要距離={required_deceleration_distance_m:.3f}m、"
-                f"Duty={current_duty_magnitude:.2f}%、"
-                f"計算電圧={ramp_voltage_v:.1f}V",
-                flush=True,
+        if not return_to_zero:
+            # 上昇だけ、現在Dutyから0%までの理論ランプ距離で減速を開始する。
+            # 開始後は位置に関係なくDuty 0まで下げ切り、停止地点を採用する。
+            ramp_voltage_v = ramp_calculation_voltage_v(values)
+            required_deceleration_distance_m = theoretical_ramp_distance_m(
+                current_duty_magnitude,
+                0.0,
+                DUTY_RAMP_DOWN_PERCENT_PER_SECOND,
+                ramp_voltage_v,
             )
-        target_duty_magnitude = 0.0 if deceleration_latched else maximum_duty_percent
+            if (
+                not deceleration_latched
+                and remaining_m <= required_deceleration_distance_m
+            ):
+                deceleration_latched = True
+                deceleration_started_this_loop = True
+                print(
+                    f"[{phase}] 理論減速開始: 残り={remaining_m:.3f}m、"
+                    f"必要距離={required_deceleration_distance_m:.3f}m、"
+                    f"Duty={current_duty_magnitude:.2f}%、"
+                    f"計算電圧={ramp_voltage_v:.1f}V",
+                    flush=True,
+                )
         duty_update_time = time.monotonic()
         duty_elapsed_seconds = min(
             max(0.0, duty_update_time - last_duty_update_time),
             DUTY_RAMP_MAX_DT_SECONDS,
+        )
+        target_duty_magnitude = (
+            0.0
+            if not return_to_zero and deceleration_latched
+            else maximum_duty_percent
         )
         current_duty_magnitude = slew_limited_duty_magnitude(
             current_duty_magnitude,
@@ -1181,6 +1304,29 @@ def run_motion_segment(
                 else ""
             ),
         )
+
+        if (
+            not return_to_zero
+            and deceleration_latched
+            and current_duty_magnitude <= 1e-9
+        ):
+            values = stop_and_apply_brake(vesc, safety.servo)
+            logger.write(
+                values,
+                tracker,
+                phase,
+                0.0,
+                remaining_m,
+                safety,
+                event=f"{phase}_RAMP_ZERO",
+            )
+            target_error_m = segment_distance_m - abs(tracker.position_m)
+            print(
+                f"[{phase}] Duty 0到達: 位置={tracker.position_m:.3f}m、"
+                f"目標差={target_error_m:+.3f}m",
+                flush=True,
+            )
+            return values, "DUTY_RAMP_ZERO"
 
         if loop_start >= next_status:
             print(
@@ -1247,18 +1393,14 @@ def prompt_target_distance() -> float | None:
         ENCODER_QUADRATURE,
         ENCODER_TO_DRIVE_RATIO,
     )
-    tolerance_m = effective_tolerance_m(
-        target_distance_m,
-        MAX_POSITION_TOLERANCE_M,
-        POSITION_TOLERANCE_RATIO,
-    )
+    tolerance_m = RETURN_ORIGIN_TOLERANCE_M
     up_encoder_limit_m_s = normal_encoder_speed_limit_m_s(
         UP_MAX_DUTY_PERCENT
     )
     return_encoder_limit_m_s = normal_encoder_speed_limit_m_s(
         RETURN_MAX_DUTY_PERCENT
     )
-    available_distance_m = max(0.0, target_distance_m - tolerance_m)
+    available_distance_m = target_distance_m
 
     def ramp_profile_summary(
         maximum_duty_percent: float,
@@ -1307,13 +1449,10 @@ def prompt_target_distance() -> float | None:
     up_accel_m, up_decel_m, _, up_profile = ramp_profile_summary(
         UP_MAX_DUTY_PERCENT
     )
-    return_accel_m, return_decel_m, _, return_profile = ramp_profile_summary(
-        RETURN_MAX_DUTY_PERCENT
-    )
     print("-" * 64)
     print(f"目標距離          : {target_distance_m:.3f} m")
     print(f"目標差分          : 約{target_distance_m * counts_m:.0f} count")
-    print(f"到着許容差        : {tolerance_m:.3f} m")
+    print(f"復帰原点判定幅    : {tolerance_m:.3f} m")
     print(
         f"上昇Duty          : 最大"
         f"{UP_DUTY_SIGN * UP_MAX_DUTY_PERCENT:+.2f}%"
@@ -1338,9 +1477,8 @@ def prompt_target_distance() -> float | None:
         f"加速{up_accel_m:.2f}m / 減速{up_decel_m:.2f}m、{up_profile}"
     )
     print(
-        "復帰ランプ距離    : "
-        f"加速{return_accel_m:.2f}m / 減速{return_decel_m:.2f}m、"
-        f"{return_profile}"
+        "復帰停止条件      : "
+        "低Dutyへ減速せず、起動時の相対0m到達でDuty 0"
     )
     print(
         "ランプ距離計算    : "
@@ -1506,11 +1644,7 @@ def main() -> int:
                 ENCODER_QUADRATURE,
                 ENCODER_TO_DRIVE_RATIO,
             )
-            tolerance_m = effective_tolerance_m(
-                target_distance_m,
-                MAX_POSITION_TOLERANCE_M,
-                POSITION_TOLERANCE_RATIO,
-            )
+            tolerance_m = RETURN_ORIGIN_TOLERANCE_M
             csv_file, log_path = create_log_file(
                 stack,
                 args.usb_root,
@@ -1590,11 +1724,7 @@ def main() -> int:
 
             # 復路は要求距離ではなく、実際の停止地点から相対0まで戻す。
             return_distance_m = abs(tracker.position_m)
-            return_tolerance_m = effective_tolerance_m(
-                max(return_distance_m, 1e-6),
-                MAX_POSITION_TOLERANCE_M,
-                POSITION_TOLERANCE_RATIO,
-            )
+            return_tolerance_m = RETURN_ORIGIN_TOLERANCE_M
             logger.tolerance_m = return_tolerance_m
             safety.set_mode("RETURN")
             release_brake(servo)
