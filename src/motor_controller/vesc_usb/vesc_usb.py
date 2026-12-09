@@ -145,19 +145,44 @@ class VescUsb:
         timeout: float = 0.3,
     ) -> None:
         # USB CDCではbaudrateは実質重要でない場合が多いが、pyserial API上は指定する。
-        self.port = resolve_port(port)
+        # 再接続時にttyACM番号が変わっても再検出できるよう、指定値も保持する。
+        self.requested_port = port
         self.baudrate = baudrate
         self.timeout = timeout
+        self.port = resolve_port(self.requested_port)
+        self.ser = self._open_serial(self.port)
 
-        self.ser = serial.Serial(
-            port=self.port,
-            baudrate=baudrate,
-            timeout=timeout,
-            write_timeout=timeout,
+    def _open_serial(self, port: str):
+        """指定ポートを現在の通信設定で開く。"""
+
+        return serial.Serial(
+            port=port,
+            baudrate=self.baudrate,
+            timeout=self.timeout,
+            write_timeout=self.timeout,
         )
 
     def close(self) -> None:
-        self.ser.close()
+        ser = self.ser
+        self.ser = None
+        if ser is not None:
+            ser.close()
+
+    def reconnect(self) -> str:
+        """USB再列挙後のポートを再検出し、シリアルを開き直す。"""
+
+        try:
+            self.close()
+        except OSError:
+            # USB切断後は古いファイル記述子のclose自体がEIOになる場合がある。
+            # 再列挙された新しいポートを開く処理は、その場合も続行する。
+            pass
+
+        port = resolve_port(self.requested_port)
+        ser = self._open_serial(port)
+        self.port = port
+        self.ser = ser
+        return self.port
 
     def __enter__(self) -> "VescUsb":
         return self

@@ -156,6 +156,9 @@ USB_SYNC_INTERVAL_SECONDS = 5.0
 # VESCはUSBシリアル、ログは別のUSBメモリとして個別に自動検出する。
 DEFAULT_VESC_SERIAL_PORT = "auto"
 DEFAULT_USB_MEMORY_ROOT = None
+# USB再列挙でttyACM番号が変わった場合、Kill・ブレーキ保持中に再接続する。
+VESC_RECONNECT_ATTEMPTS = 10
+VESC_RECONNECT_DELAY_SECONDS = 0.5
 
 # =============================================================================
 
@@ -691,6 +694,10 @@ def validate_settings() -> None:
         raise ValueError("エンコーダー正常確認回数は2回以上にしてください")
     if ENCODER_ANOMALY_RETRY_DELAY_SECONDS < 0:
         raise ValueError("エンコーダー再読待ち時間は0以上にしてください")
+    if VESC_RECONNECT_ATTEMPTS < 1:
+        raise ValueError("VESC通信確認回数は1回以上にしてください")
+    if VESC_RECONNECT_DELAY_SECONDS < 0:
+        raise ValueError("VESC再接続待ち時間は0以上にしてください")
     if BUMPER_STARTUP_DELAY_SECONDS < 0:
         raise ValueError("バンパー監視開始待ち時間は0以上にしてください")
     if BUMPER_CONFIRM_SECONDS < 0:
@@ -1345,31 +1352,104 @@ def run_motion_segment(
 
 
 def wait_at_goal(
-    vesc: VescUsb,
     tracker: EncoderTracker,
     safety: SafetyMonitor,
     logger: AutoCsvLogger,
     values: Any,
 ) -> Any:
-    """上昇停止地点でブレーキを保持しながら指定秒数待つ。"""
+    """Kill・ブレーキを保持し、VESCへアクセスせず指定秒数待つ。"""
 
+    safety.kill_output.on()
+    safety.servo.angle = BRAKE_APPLIED_ANGLE_DEGREES
     deadline = time.monotonic() + GOAL_WAIT_SECONDS
     while time.monotonic() < deadline:
         safety.raise_if_tripped()
-        vesc.stop_motor()
-        values = vesc.get_values()
-        check_vesc_values(values)
         tracker.update()
         logger.write(
-            values,
+            None,
             tracker,
             "GOAL_WAIT",
             0.0,
             0.0,
             safety,
+            event="GOAL_WAIT_USB_POLL_PAUSED",
+            read_error="VESC polling intentionally paused during brake hold",
         )
         time.sleep(1.0 / CONTROL_RATE_HZ)
     return values
+
+
+def ensure_vesc_ready_for_return(
+    vesc: VescUsb,
+    tracker: EncoderTracker,
+    safety: SafetyMonitor,
+    logger: AutoCsvLogger,
+) -> Any:
+    """Kill・ブレーキ保持中にVESC通信を確認し、必要なら再接続する。"""
+
+    safety.kill_output.on()
+    safety.servo.angle = BRAKE_APPLIED_ANGLE_DEGREES
+    last_error: Exception | None = None
+
+    for attempt in range(1, VESC_RECONNECT_ATTEMPTS + 1):
+        safety.raise_if_tripped()
+        try:
+            if attempt > 1:
+                port = vesc.reconnect()
+                print(
+                    f"[VESC RECONNECT] 試行{attempt}: {port}を開きました",
+                    flush=True,
+                )
+            values = vesc.get_values()
+            check_vesc_values(values)
+            event = (
+                "VESC_READY_WITHOUT_RECONNECT"
+                if attempt == 1
+                else f"VESC_RECONNECTED_ATTEMPT_{attempt}"
+            )
+            logger.write(
+                values,
+                tracker,
+                "RETURN_READY",
+                0.0,
+                abs(tracker.position_m),
+                safety,
+                event=event,
+            )
+            print(
+                f"[VESC RECONNECT] 復帰前通信確認完了: {vesc.port}",
+                flush=True,
+            )
+            return values
+        except (OSError, TimeoutError, ValueError) as exc:
+            last_error = exc
+            logger.write(
+                None,
+                tracker,
+                "RETURN_READY",
+                0.0,
+                abs(tracker.position_m),
+                safety,
+                event=f"VESC_RECONNECT_RETRY_{attempt}",
+                read_error=f"{type(exc).__name__}: {exc}",
+            )
+            print(
+                f"[VESC RECONNECT] 試行{attempt}/"
+                f"{VESC_RECONNECT_ATTEMPTS}失敗: "
+                f"{type(exc).__name__}: {exc}",
+                flush=True,
+            )
+            try:
+                vesc.close()
+            except OSError:
+                pass
+            if attempt < VESC_RECONNECT_ATTEMPTS:
+                time.sleep(VESC_RECONNECT_DELAY_SECONDS)
+
+    raise AutoControlError(
+        "VESC USBを再接続できないため復帰を開始しません: "
+        f"{type(last_error).__name__}: {last_error}"
+    )
 
 
 def prompt_target_distance() -> float | None:
@@ -1715,7 +1795,6 @@ def main() -> int:
                     f"{GOAL_WAIT_SECONDS:.1f}秒待機します"
                 )
                 last_values = wait_at_goal(
-                    vesc,
                     tracker,
                     safety,
                     logger,
@@ -1726,6 +1805,12 @@ def main() -> int:
             return_distance_m = abs(tracker.position_m)
             return_tolerance_m = RETURN_ORIGIN_TOLERANCE_M
             logger.tolerance_m = return_tolerance_m
+            last_values = ensure_vesc_ready_for_return(
+                vesc,
+                tracker,
+                safety,
+                logger,
+            )
             safety.set_mode("RETURN")
             release_brake(servo)
             safety.raise_if_tripped()
