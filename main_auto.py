@@ -79,9 +79,9 @@ from src.motor_controller.vesc_usb.vesc_usb import VescUsb, list_serial_ports
 # =============================================================================
 
 # 上昇時の最大Duty。通常運転では時間基準でこの値まで上げる。
-UP_MAX_DUTY_PERCENT = 20.0
+UP_MAX_DUTY_PERCENT = 10.0
 # 初期位置へ復帰するときの最大Duty。
-RETURN_MAX_DUTY_PERCENT = 20.0
+RETURN_MAX_DUTY_PERCENT = 10.0
 
 # 通常運転は2%から開始し、20%/s（20Hzなら約1%/0.05s）で変化させる。
 STARTUP_INITIAL_DUTY_PERCENT = 2.0
