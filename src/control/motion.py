@@ -1,4 +1,4 @@
-"""エンコーダー距離と台形Duty指令の計算。"""
+"""エンコーダー距離とDuty指令の計算。"""
 
 from __future__ import annotations
 
@@ -97,6 +97,132 @@ def time_ramp_duty_magnitude(
     return initial_duty_percent + (
         maximum_duty_percent - initial_duty_percent
     ) * ramp_factor
+
+
+def slew_limited_duty_magnitude(
+    current_duty_percent: float,
+    target_duty_percent: float,
+    elapsed_seconds: float,
+    ramp_up_percent_per_second: float,
+    ramp_down_percent_per_second: float,
+) -> float:
+    """実経過時間に応じてDutyを目標値へ一定速度で近づける。"""
+
+    if not (
+        0 <= current_duty_percent <= 100
+        and 0 <= target_duty_percent <= 100
+    ):
+        raise ValueError("duty must be between 0 and 100")
+    if elapsed_seconds < 0:
+        raise ValueError("elapsed_seconds must not be negative")
+    if ramp_up_percent_per_second <= 0 or ramp_down_percent_per_second <= 0:
+        raise ValueError("duty ramp rates must be positive")
+
+    if target_duty_percent >= current_duty_percent:
+        maximum_step = ramp_up_percent_per_second * elapsed_seconds
+        return min(target_duty_percent, current_duty_percent + maximum_step)
+
+    maximum_step = ramp_down_percent_per_second * elapsed_seconds
+    return max(target_duty_percent, current_duty_percent - maximum_step)
+
+
+def duty_ramp_distance_m(
+    start_duty_percent: float,
+    end_duty_percent: float,
+    ramp_rate_percent_per_second: float,
+    motor_kv_rpm_per_v: float,
+    battery_voltage_v: float,
+    motor_to_drive_ratio: float,
+    wheel_diameter_m: float,
+    correction_factor: float = 1.0,
+) -> float:
+    """Dutyを一定速度で変えたときの無負荷理論走行距離を返す。
+
+    モーター回転数が電圧とDutyに比例すると仮定し、開始速度と終了速度の
+    平均にランプ時間を掛ける。correction_factorは実機ログに合わせるための
+    補正係数で、1.0ならKVから求めた無負荷理論値をそのまま使う。
+    """
+
+    if not (
+        0 <= start_duty_percent <= 100
+        and 0 <= end_duty_percent <= 100
+    ):
+        raise ValueError("duty must be between 0 and 100")
+    if ramp_rate_percent_per_second <= 0 or correction_factor <= 0:
+        raise ValueError("ramp rate and correction factor must be positive")
+
+    start_speed_m_s = theoretical_drive_speed_m_s(
+        motor_kv_rpm_per_v,
+        battery_voltage_v,
+        start_duty_percent,
+        motor_to_drive_ratio,
+        wheel_diameter_m,
+    )
+    end_speed_m_s = theoretical_drive_speed_m_s(
+        motor_kv_rpm_per_v,
+        battery_voltage_v,
+        end_duty_percent,
+        motor_to_drive_ratio,
+        wheel_diameter_m,
+    )
+    ramp_seconds = (
+        abs(end_duty_percent - start_duty_percent)
+        / ramp_rate_percent_per_second
+    )
+    return (
+        (start_speed_m_s + end_speed_m_s)
+        / 2.0
+        * ramp_seconds
+        * correction_factor
+    )
+
+
+def theoretical_peak_duty_percent(
+    available_distance_m: float,
+    initial_duty_percent: float,
+    maximum_duty_percent: float,
+    ramp_up_percent_per_second: float,
+    ramp_down_percent_per_second: float,
+    motor_kv_rpm_per_v: float,
+    battery_voltage_v: float,
+    motor_to_drive_ratio: float,
+    wheel_diameter_m: float,
+    correction_factor: float = 1.0,
+) -> float:
+    """加速後すぐ減速する短距離プロファイルの理論ピークDutyを返す。
+
+    加速距離と減速距離の合計がavailable_distance_mになるDutyを解き、
+    最大Dutyを超えないようにする。距離が長ければ最大Dutyを返す。
+    """
+
+    if available_distance_m < 0:
+        raise ValueError("available distance must not be negative")
+    if not 0 <= initial_duty_percent <= maximum_duty_percent <= 100:
+        raise ValueError("invalid initial/maximum duty setting")
+    if (
+        ramp_up_percent_per_second <= 0
+        or ramp_down_percent_per_second <= 0
+        or correction_factor <= 0
+    ):
+        raise ValueError("ramp rates and correction factor must be positive")
+
+    speed_per_duty_percent = theoretical_drive_speed_m_s(
+        motor_kv_rpm_per_v,
+        battery_voltage_v,
+        100.0,
+        motor_to_drive_ratio,
+        wheel_diameter_m,
+    ) / 100.0
+    scaled_speed = speed_per_duty_percent * correction_factor
+    peak_squared = (
+        2.0 * available_distance_m / scaled_speed
+        + initial_duty_percent**2 / ramp_up_percent_per_second
+    ) / (
+        1.0 / ramp_up_percent_per_second
+        + 1.0 / ramp_down_percent_per_second
+    )
+    peak_duty = max(initial_duty_percent, math.sqrt(max(0.0, peak_squared)))
+    return min(maximum_duty_percent, peak_duty)
 
 
 def distance_from_counts(counts: int, counts_per_m: float) -> float:

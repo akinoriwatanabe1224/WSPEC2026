@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 import os
 import threading
 import time
@@ -18,6 +19,7 @@ from gpiozero import AngularServo, Button, DigitalInputDevice, DigitalOutputDevi
 from config import (
     BACK_BUMPER_GPIO,
     BATTERY_MAX_VOLTAGE_V,
+    BATTERY_NOMINAL_VOLTAGE_V,
     BRAKE_APPLIED_ANGLE_DEGREES,
     BRAKE_RELEASED_ANGLE_DEGREES,
     BRAKE_SERVO_MOVE_SECONDS,
@@ -50,11 +52,13 @@ from config import (
 from src.control.motion import (
     counts_per_meter,
     distance_from_counts,
+    duty_ramp_distance_m,
     dynamic_encoder_speed_limit_m_s,
     encoder_delta_limit_counts,
     encoder_speed_m_s,
     effective_tolerance_m,
-    startup_trapezoid_duty_magnitude,
+    slew_limited_duty_magnitude,
+    theoretical_peak_duty_percent,
     time_ramp_duty_magnitude,
 )
 from src.encoder.encoder import Encoder
@@ -74,21 +78,24 @@ from src.motor_controller.vesc_usb.vesc_usb import VescUsb, list_serial_ports
 # Auto運転パラメーター（機体固有値はconfig.py）
 # =============================================================================
 
-# 上昇時の最大Duty。通常運転では7%からこの値まで台形状に変化する。
+# 上昇時の最大Duty。通常運転では時間基準でこの値まで上げる。
 UP_MAX_DUTY_PERCENT = 10.0
 # 初期位置へ復帰するときの最大Duty。
 RETURN_MAX_DUTY_PERCENT = 10.0
 
-# 静止中は距離が増えないため、時間基準で2%から7%へ上げる。
-# 過去ログでは約6.6～6.9%で動き始めたため、走行中の最低値を7%とする。
+# 通常運転は2%から開始し、20%/s（20Hzなら約1%/0.05s）で変化させる。
 STARTUP_INITIAL_DUTY_PERCENT = 2.0
-MOVING_MIN_DUTY_PERCENT = 7.0
-STARTUP_RAMP_SECONDS = 2.0
-STARTUP_EXIT_DISTANCE_M = 0.005
+DUTY_RAMP_UP_PERCENT_PER_SECOND = 20.0
+DUTY_RAMP_DOWN_PERCENT_PER_SECOND = 20.0
+# 通信待ちが長引いても1周期でDutyが大きく跳ねないよう、計算時間を制限する。
+DUTY_RAMP_MAX_DT_SECONDS = 0.10
 
-# 加速距離と減速距離は全体距離とは別。十分長いときだけ中間が最大Dutyになる。
-ACCELERATION_DISTANCE_M = 0.50
-DECELERATION_DISTANCE_M = 0.50
+# KV・電圧・減速比・駆動輪径から求める理論ランプ距離の補正係数。
+# 1.0は無負荷理論値。実機ログのランプ中走行距離÷理論距離に合わせて調整する。
+DUTY_RAMP_DISTANCE_CORRECTION_FACTOR = 1.0
+
+# 5 mm移動するまでは、エンコーダー異常判定に始動用の固定上限を使う。
+STARTUP_ENCODER_LIMIT_EXIT_DISTANCE_M = 0.005
 
 # 到着許容差は最大50 cm。ただし短距離では目標距離の5%まで小さくする。
 MAX_POSITION_TOLERANCE_M = 0.50
@@ -186,6 +193,37 @@ def normal_encoder_speed_limit_m_s(maximum_duty_percent: float) -> float:
         DRIVE_WHEEL_DIAMETER_M,
         STARTUP_ENCODER_SPEED_LIMIT_M_S,
         ENCODER_SPEED_SAFETY_MARGIN,
+    )
+
+
+def ramp_calculation_voltage_v(values: Any) -> float:
+    """ランプ距離計算に使う電圧をVESC値から安全側に選ぶ。"""
+
+    live_voltage = get_value(values, "voltage_in_v")
+    if isinstance(live_voltage, (int, float)) and math.isfinite(live_voltage):
+        if live_voltage > 0:
+            # 電圧降下時に減速距離を過小評価しないよう、公称22.2 V未満にはしない。
+            return max(BATTERY_NOMINAL_VOLTAGE_V, float(live_voltage))
+    return BATTERY_NOMINAL_VOLTAGE_V
+
+
+def theoretical_ramp_distance_m(
+    start_duty_percent: float,
+    end_duty_percent: float,
+    ramp_rate_percent_per_second: float,
+    voltage_v: float,
+) -> float:
+    """この機体の設定でDutyランプ中に進む理論距離を求める。"""
+
+    return duty_ramp_distance_m(
+        start_duty_percent,
+        end_duty_percent,
+        ramp_rate_percent_per_second,
+        MOTOR_KV_RPM_PER_V,
+        voltage_v,
+        MOTOR_TO_DRIVE_RATIO,
+        DRIVE_WHEEL_DIAMETER_M,
+        DUTY_RAMP_DISTANCE_CORRECTION_FACTOR,
     )
 
 
@@ -518,7 +556,6 @@ def validate_settings() -> None:
     if not (
         0
         < STARTUP_INITIAL_DUTY_PERCENT
-        <= MOVING_MIN_DUTY_PERCENT
         <= UP_MAX_DUTY_PERCENT
         <= 100
     ):
@@ -526,17 +563,22 @@ def validate_settings() -> None:
     if not (
         0
         < STARTUP_INITIAL_DUTY_PERCENT
-        <= MOVING_MIN_DUTY_PERCENT
         <= RETURN_MAX_DUTY_PERCENT
         <= 100
     ):
         raise ValueError("復帰側の始動/走行/MAX Duty設定が不正です")
-    if STARTUP_RAMP_SECONDS < 0 or STARTUP_EXIT_DISTANCE_M < 0:
-        raise ValueError("始動ランプ時間と始動完了距離は0以上にしてください")
+    if (
+        DUTY_RAMP_UP_PERCENT_PER_SECOND <= 0
+        or DUTY_RAMP_DOWN_PERCENT_PER_SECOND <= 0
+        or DUTY_RAMP_MAX_DT_SECONDS <= 0
+    ):
+        raise ValueError("Duty変化速度と計算時間上限は0より大きくしてください")
+    if DUTY_RAMP_DISTANCE_CORRECTION_FACTOR <= 0:
+        raise ValueError("ランプ距離補正係数は0より大きくしてください")
+    if STARTUP_ENCODER_LIMIT_EXIT_DISTANCE_M < 0:
+        raise ValueError("始動判定距離は0以上にしてください")
     if UP_DUTY_SIGN not in (-1.0, 1.0) or RETURN_DUTY_SIGN != -UP_DUTY_SIGN:
         raise ValueError("上昇Dutyと復帰Dutyは逆符号にしてください")
-    if ACCELERATION_DISTANCE_M < 0 or DECELERATION_DISTANCE_M < 0:
-        raise ValueError("加速・減速距離を0以上にしてください")
     if not 0 < POSITION_TOLERANCE_RATIO <= 1:
         raise ValueError("POSITION_TOLERANCE_RATIOは0より大きく1以下です")
     if MOTOR_TEMPERATURE_RESUME_C >= MOTOR_TEMPERATURE_PAUSE_C:
@@ -957,7 +999,7 @@ def run_motion_segment(
     return_to_zero: bool,
     initial_values: Any,
 ) -> tuple[Any, str]:
-    """1区間を台形Dutyで動かし、距離・時間・温度・安全入力を監視する。"""
+    """1区間を時間基準Dutyで動かし、距離・温度・安全入力を監視する。"""
 
     start_time = time.monotonic()
     paused_seconds = 0.0
@@ -970,6 +1012,10 @@ def run_motion_segment(
     last_progress_time = start_time
     next_status = start_time
     values = initial_values
+    current_duty_magnitude = STARTUP_INITIAL_DUTY_PERCENT
+    last_duty_update_time = start_time
+    startup_encoder_limit_complete = False
+    deceleration_latched = False
     normal_speed_limit_m_s = normal_encoder_speed_limit_m_s(
         maximum_duty_percent
     )
@@ -1001,11 +1047,12 @@ def run_motion_segment(
         else:
             progress_before_update_m = distance_before_update_m
 
-        # MIN Dutyへ達し、かつ5 mm進むまでは固定上限を使う。
-        startup_limit_active = (
-            active_seconds < STARTUP_RAMP_SECONDS
-            or progress_before_update_m < STARTUP_EXIT_DISTANCE_M
-        )
+        # 5 mm進んだ後は、Max Duty未到達の三角プロファイルでも通常上限へ移る。
+        if (
+            progress_before_update_m >= STARTUP_ENCODER_LIMIT_EXIT_DISTANCE_M
+        ):
+            startup_encoder_limit_complete = True
+        startup_limit_active = not startup_encoder_limit_complete
         encoder_speed_limit_m_s = (
             STARTUP_ENCODER_SPEED_LIMIT_M_S
             if startup_limit_active
@@ -1069,24 +1116,55 @@ def run_motion_segment(
         if cooling_seconds > 0:
             # 冷却待機時間を停止判定へ含めず、再開直後の誤検知も防ぐ。
             last_progress_time = time.monotonic()
+            # 冷却中はDuty 0・ブレーキ作動のため、2%から再加速する。
+            current_duty_magnitude = STARTUP_INITIAL_DUTY_PERCENT
+            last_duty_update_time = time.monotonic()
+            startup_encoder_limit_complete = False
             if phase == "UP" and safety.front_collision_event.is_set():
                 # 冷却中にfrontを検知した場合はDutyを再指令せず、
                 # 次のループで衝突解除処理へ移る。
                 continue
 
-        duty_magnitude = startup_trapezoid_duty_magnitude(
-            progress_m,
-            remaining_m,
-            active_seconds,
-            STARTUP_INITIAL_DUTY_PERCENT,
-            MOVING_MIN_DUTY_PERCENT,
-            maximum_duty_percent,
-            STARTUP_RAMP_SECONDS,
-            STARTUP_EXIT_DISTANCE_M,
-            ACCELERATION_DISTANCE_M,
-            DECELERATION_DISTANCE_M,
+        # 現在Dutyから0%へ下げる間の理論走行距離を毎周期計算する。
+        # 短距離ではMax Duty到達前に条件を満たし、そのDutyを頂点とする
+        # 三角プロファイルになる。一度減速へ入ったら再加速はしない。
+        ramp_voltage_v = ramp_calculation_voltage_v(values)
+        required_deceleration_distance_m = theoretical_ramp_distance_m(
+            current_duty_magnitude,
+            0.0,
+            DUTY_RAMP_DOWN_PERCENT_PER_SECOND,
+            ramp_voltage_v,
         )
-        commanded_duty = direction_sign * duty_magnitude
+        deceleration_started_this_loop = False
+        if (
+            not deceleration_latched
+            and remaining_m
+            <= tolerance_m + required_deceleration_distance_m
+        ):
+            deceleration_latched = True
+            deceleration_started_this_loop = True
+            print(
+                f"[{phase}] 理論減速開始: 残り={remaining_m:.3f}m、"
+                f"必要距離={required_deceleration_distance_m:.3f}m、"
+                f"Duty={current_duty_magnitude:.2f}%、"
+                f"計算電圧={ramp_voltage_v:.1f}V",
+                flush=True,
+            )
+        target_duty_magnitude = 0.0 if deceleration_latched else maximum_duty_percent
+        duty_update_time = time.monotonic()
+        duty_elapsed_seconds = min(
+            max(0.0, duty_update_time - last_duty_update_time),
+            DUTY_RAMP_MAX_DT_SECONDS,
+        )
+        current_duty_magnitude = slew_limited_duty_magnitude(
+            current_duty_magnitude,
+            target_duty_magnitude,
+            duty_elapsed_seconds,
+            DUTY_RAMP_UP_PERCENT_PER_SECOND,
+            DUTY_RAMP_DOWN_PERCENT_PER_SECOND,
+        )
+        last_duty_update_time = duty_update_time
+        commanded_duty = direction_sign * current_duty_magnitude
         vesc.set_duty_percent(commanded_duty)
         values = vesc.get_values()
         check_vesc_values(values)
@@ -1097,12 +1175,18 @@ def run_motion_segment(
             commanded_duty,
             remaining_m,
             safety,
+            event=(
+                f"{phase}_DECEL_START"
+                if deceleration_started_this_loop
+                else ""
+            ),
         )
 
         if loop_start >= next_status:
             print(
                 f"[{phase}] 位置={tracker.position_m:+.3f}m | "
                 f"残り={remaining_m:.3f}m | Duty={commanded_duty:+.2f}% | "
+                f"Profile={'DECEL' if deceleration_latched else 'ACCEL/CRUISE'} | "
                 f"RPM={tracker.rpm:+.1f} | "
                 f"Motor={get_value(values, 'temp_motor_c'):.1f}℃",
                 flush=True,
@@ -1174,6 +1258,58 @@ def prompt_target_distance() -> float | None:
     return_encoder_limit_m_s = normal_encoder_speed_limit_m_s(
         RETURN_MAX_DUTY_PERCENT
     )
+    available_distance_m = max(0.0, target_distance_m - tolerance_m)
+
+    def ramp_profile_summary(
+        maximum_duty_percent: float,
+    ) -> tuple[float, float, float, str]:
+        acceleration_distance_m = theoretical_ramp_distance_m(
+            STARTUP_INITIAL_DUTY_PERCENT,
+            maximum_duty_percent,
+            DUTY_RAMP_UP_PERCENT_PER_SECOND,
+            BATTERY_NOMINAL_VOLTAGE_V,
+        )
+        deceleration_distance_m = theoretical_ramp_distance_m(
+            maximum_duty_percent,
+            0.0,
+            DUTY_RAMP_DOWN_PERCENT_PER_SECOND,
+            BATTERY_NOMINAL_VOLTAGE_V,
+        )
+        peak_duty_percent = theoretical_peak_duty_percent(
+            available_distance_m,
+            STARTUP_INITIAL_DUTY_PERCENT,
+            maximum_duty_percent,
+            DUTY_RAMP_UP_PERCENT_PER_SECOND,
+            DUTY_RAMP_DOWN_PERCENT_PER_SECOND,
+            MOTOR_KV_RPM_PER_V,
+            BATTERY_NOMINAL_VOLTAGE_V,
+            MOTOR_TO_DRIVE_RATIO,
+            DRIVE_WHEEL_DIAMETER_M,
+            DUTY_RAMP_DISTANCE_CORRECTION_FACTOR,
+        )
+        if peak_duty_percent < maximum_duty_percent - 1e-9:
+            profile = f"三角（理論ピーク{peak_duty_percent:.2f}%）"
+        else:
+            cruise_distance_m = max(
+                0.0,
+                available_distance_m
+                - acceleration_distance_m
+                - deceleration_distance_m,
+            )
+            profile = f"台形（理論巡航距離{cruise_distance_m:.2f}m）"
+        return (
+            acceleration_distance_m,
+            deceleration_distance_m,
+            peak_duty_percent,
+            profile,
+        )
+
+    up_accel_m, up_decel_m, _, up_profile = ramp_profile_summary(
+        UP_MAX_DUTY_PERCENT
+    )
+    return_accel_m, return_decel_m, _, return_profile = ramp_profile_summary(
+        RETURN_MAX_DUTY_PERCENT
+    )
     print("-" * 64)
     print(f"目標距離          : {target_distance_m:.3f} m")
     print(f"目標差分          : 約{target_distance_m * counts_m:.0f} count")
@@ -1189,11 +1325,28 @@ def prompt_target_distance() -> float | None:
     print(
         "始動Duty          : "
         f"{STARTUP_INITIAL_DUTY_PERCENT:.2f}% → "
-        f"{MOVING_MIN_DUTY_PERCENT:.2f}% / {STARTUP_RAMP_SECONDS:.1f} s"
+        f"最大Duty（上昇率 {DUTY_RAMP_UP_PERCENT_PER_SECOND:.1f}%/s）"
     )
     print(
-        "始動完了判定      : "
-        f"{STARTUP_EXIT_DISTANCE_M * 1000:.1f} mm移動後に距離台形制御へ移行"
+        "Duty変化目安      : "
+        f"約{DUTY_RAMP_UP_PERCENT_PER_SECOND / CONTROL_RATE_HZ:.2f}%/"
+        f"{1.0 / CONTROL_RATE_HZ:.2f}s、下降も"
+        f"{DUTY_RAMP_DOWN_PERCENT_PER_SECOND:.1f}%/s"
+    )
+    print(
+        "上昇ランプ距離    : "
+        f"加速{up_accel_m:.2f}m / 減速{up_decel_m:.2f}m、{up_profile}"
+    )
+    print(
+        "復帰ランプ距離    : "
+        f"加速{return_accel_m:.2f}m / 減速{return_decel_m:.2f}m、"
+        f"{return_profile}"
+    )
+    print(
+        "ランプ距離計算    : "
+        f"公称{BATTERY_NOMINAL_VOLTAGE_V:.1f}V、補正係数"
+        f"{DUTY_RAMP_DISTANCE_CORRECTION_FACTOR:.2f}"
+        "（運転中はVESC実測電圧を使用）"
     )
     print(
         "始動速度上限      : "
@@ -1209,7 +1362,6 @@ def prompt_target_distance() -> float | None:
         f"{MOTOR_TO_DRIVE_RATIO:.4f}"
         f"（{DRIVE_PULLEY_TEETH}/{MOTOR_PULLEY_TEETH}）"
     )
-    print(f"加速/減速距離     : {ACCELERATION_DISTANCE_M:.2f} / {DECELERATION_DISTANCE_M:.2f} m")
     print(f"到着後待機        : {GOAL_WAIT_SECONDS:.1f} s")
     print(
         f"front衝突         : {BUMPER_CONFIRM_SECONDS:.1f}秒で停止、"

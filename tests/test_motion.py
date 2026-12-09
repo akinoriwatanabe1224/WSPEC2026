@@ -2,11 +2,14 @@ import unittest
 
 from src.control.motion import (
     counts_per_meter,
+    duty_ramp_distance_m,
     dynamic_encoder_speed_limit_m_s,
     encoder_delta_limit_counts,
     encoder_speed_m_s,
+    slew_limited_duty_magnitude,
     startup_trapezoid_duty_magnitude,
     theoretical_drive_speed_m_s,
+    theoretical_peak_duty_percent,
     time_ramp_duty_magnitude,
 )
 
@@ -108,6 +111,80 @@ class TimeRampDutyTests(unittest.TestCase):
     def test_time_ramp_rejects_invalid_duty_order(self) -> None:
         with self.assertRaises(ValueError):
             time_ramp_duty_magnitude(0.0, 11.0, 10.0, 2.0)
+
+
+class DutySlewRateTests(unittest.TestCase):
+    def test_twenty_percent_per_second_is_one_percent_per_cycle(self) -> None:
+        duty = slew_limited_duty_magnitude(2.0, 10.0, 0.05, 20.0, 20.0)
+        self.assertAlmostEqual(duty, 3.0)
+
+    def test_two_to_ten_percent_takes_eight_cycles(self) -> None:
+        duty = 2.0
+        for _ in range(8):
+            duty = slew_limited_duty_magnitude(
+                duty,
+                10.0,
+                0.05,
+                20.0,
+                20.0,
+            )
+        self.assertAlmostEqual(duty, 10.0)
+
+    def test_ramp_does_not_overshoot_target(self) -> None:
+        duty_up = slew_limited_duty_magnitude(9.5, 10.0, 0.05, 20.0, 20.0)
+        duty_down = slew_limited_duty_magnitude(7.5, 7.0, 0.05, 20.0, 20.0)
+        self.assertAlmostEqual(duty_up, 10.0)
+        self.assertAlmostEqual(duty_down, 7.0)
+
+    def test_invalid_slew_rate_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            slew_limited_duty_magnitude(2.0, 10.0, 0.05, 0.0, 20.0)
+
+
+class DutyRampDistanceTests(unittest.TestCase):
+    def ramp_distance(self, start: float, end: float, rate: float = 20.0) -> float:
+        return duty_ramp_distance_m(
+            start,
+            end,
+            rate,
+            motor_kv_rpm_per_v=1005.0,
+            battery_voltage_v=22.2,
+            motor_to_drive_ratio=57.0 / 17.0,
+            wheel_diameter_m=0.030,
+        )
+
+    def test_two_to_fifty_and_fifty_to_zero_distances(self) -> None:
+        self.assertAlmostEqual(self.ramp_distance(2.0, 50.0), 6.522, places=3)
+        self.assertAlmostEqual(self.ramp_distance(50.0, 0.0), 6.533, places=3)
+
+    def test_short_distance_uses_triangular_profile(self) -> None:
+        peak = theoretical_peak_duty_percent(
+            available_distance_m=1.9,
+            initial_duty_percent=2.0,
+            maximum_duty_percent=50.0,
+            ramp_up_percent_per_second=20.0,
+            ramp_down_percent_per_second=20.0,
+            motor_kv_rpm_per_v=1005.0,
+            battery_voltage_v=22.2,
+            motor_to_drive_ratio=57.0 / 17.0,
+            wheel_diameter_m=0.030,
+        )
+        self.assertGreater(peak, 2.0)
+        self.assertLess(peak, 50.0)
+
+    def test_long_distance_reaches_maximum_duty(self) -> None:
+        peak = theoretical_peak_duty_percent(
+            available_distance_m=99.5,
+            initial_duty_percent=2.0,
+            maximum_duty_percent=50.0,
+            ramp_up_percent_per_second=20.0,
+            ramp_down_percent_per_second=20.0,
+            motor_kv_rpm_per_v=1005.0,
+            battery_voltage_v=22.2,
+            motor_to_drive_ratio=57.0 / 17.0,
+            wheel_diameter_m=0.030,
+        )
+        self.assertEqual(peak, 50.0)
 
 
 class EncoderDeltaLimitTests(unittest.TestCase):

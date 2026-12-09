@@ -1,7 +1,7 @@
 """SELECT4の機体固有パラメーター。
 
 別のクライマーへプログラムを転用するときは、原則としてこのファイルだけを
-機体に合わせて変更する。移動距離、最大Duty、加減速距離など、実験・運転ごとに
+機体に合わせて変更する。移動距離、最大Duty、Duty変化速度など、実験・運転ごとに
 調整する値は各mainプログラムの先頭に置く。
 """
 
@@ -32,9 +32,14 @@ BUMPER_CONFIRM_SECONDS = 0.5
 MOTOR_KV_RPM_PER_V = 1005.0
 MOTOR_POLE_PAIRS = 5.0
 
-# 駆動用6S Li-Po。満充電時は4.2 V/cell × 6 = 25.2 V。
+# 駆動用6S Li-Po。公称電圧は3.7 V/cell × 6 = 22.2 V、
+# 満充電時は4.2 V/cell × 6 = 25.2 V。
 BATTERY_SERIES_CELLS = 6
+LIPO_NOMINAL_CELL_VOLTAGE_V = 3.7
 LIPO_MAX_CELL_VOLTAGE_V = 4.2
+BATTERY_NOMINAL_VOLTAGE_V = (
+    BATTERY_SERIES_CELLS * LIPO_NOMINAL_CELL_VOLTAGE_V
+)
 BATTERY_MAX_VOLTAGE_V = BATTERY_SERIES_CELLS * LIPO_MAX_CELL_VOLTAGE_V
 
 # 17歯が57歯を駆動する。56歯は左右の駆動輪へ伝達する中継用で、
