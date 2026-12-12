@@ -179,7 +179,7 @@ ADS1015はA0=`6S_1`、A1=`6S_2`、A2=`2S_1`として、ADC端子電圧と分圧�
 
 基板V1ではRaspberry PiのGPIO14/TXD（物理ピン8）をTWELITEのRXへ、TWELITEのTXをGPIO15/RXD（物理ピン10）へ接続しています。通信条件は`115200 bps / 8 bit / parityなし / 1 stop bit`です。
 
-任意の文字列を無線送信するには、送信側と受信側のTWELITEへシリアル通信アプリ`App_Uart`を書き込み、Application IDとチャンネルを同じ値にします。初期設定はヘッダ付き透過モードで、CRLFまでのデータを1回の無線パケットとして送ります。1メッセージはUTF-8変換後80 byte以内です。
+現在は基板上のTWELITE DIPと受信側MONOSTICKの両方をシリアル通信アプリ`App_Uart`へ書き換えて使用します。両方のApplication ID、周波数チャンネル、通信モードを一致させます。初期値はApplication ID=`0x67720103`、チャンネル=`18`、ヘッダ付き透過モード=`E`です。CRLFまでの文字列を1回の無線パケットとして送り、1メッセージはUTF-8変換後80 byte以内とします。
 
 Raspberry Piのシリアルコンソールを無効、UARTハードウェアを有効にします。
 
@@ -193,20 +193,25 @@ sudo raspi-config
 ls -l /dev/serial0
 ```
 
-受信側TWELITEを先に起動してから、Raspberry Pi側で1回送ります。
+MONOSTICKを接続したPCでTWELITE STAGE APPを起動し、MONOSTICKのシリアルポートを選択して、`1: ビューア` → `1: ターミナル`を開きます。受信表示を開始してから、Raspberry Pi側で1回送ります。
 
 ```bash
 cd ~/SELECT4
 python3 -m src.twelite.twelite_uart --message "SELECT4 TEST 001"
 ```
 
-ヘッダ付き透過モードでは、Raspberry Pi側に`;U;...`形式の送信完了応答が出ます。これはTWELITEがUARTデータを受け付けて無線送信処理を行った確認であり、相手側への到達確認ではありません。相手側に`SELECT4 TEST 001`を含む`;U;...`が出れば無線通信成功です。
+`App_Uart`が既定値なので`--firmware`は省略できます。明示する場合は`--firmware app-uart`を追加します。MONOSTICK側に`;U;...;SELECT4 TEST 001;...;`が表示されれば無線通信成功です。
 
-Raspberry Pi側を受信待機にする場合は次を実行し、相手側TWELITEから送信します。
+受信側PCへSELECT4を入れられる場合は、TWELITE STAGEの代わりに次のコマンドでも受信できます。最初にMONOSTICKのCOM番号を確認します。
 
-```bash
-python3 -m src.twelite.twelite_uart --receive-only
+```powershell
+python -m serial.tools.list_ports
+python -m src.twelite.twelite_uart --receive-only --firmware app-uart --port COM4
 ```
+
+`COM4`は表示されたMONOSTICKのポートへ置き換えます。
+
+工場出荷の標準アプリ`App_Twelite`へ戻した場合だけ、テストコマンドへ`--firmware app-twelite`を追加します。この場合は宛先・コマンド・LRC8を含むASCIIフレームへ自動変換します。
 
 `/dev/serial0`が開けない場合は、シリアルコンソールが残っていないか、別プログラムがUARTを使用していないかを確認します。現在のVESC USB版とは競合しませんが、`src/motor_controller/vesc_uart`のテストとは同時に実行できません。
 
