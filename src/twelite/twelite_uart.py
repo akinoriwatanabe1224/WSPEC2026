@@ -176,14 +176,14 @@ def _listen(
         data = twelite.read_available()
         if data:
             received = True
-            if firmware == APP_UART:
-                _display_bytes(data)
-                continue
             line_buffer.extend(data)
             while b"\n" in line_buffer:
                 line, _, remainder = line_buffer.partition(b"\n")
                 line_buffer = bytearray(remainder)
-                _display_app_twelite_line(line + b"\n")
+                if firmware == APP_UART:
+                    _display_bytes(line + b"\n")
+                else:
+                    _display_app_twelite_line(line + b"\n")
     if line_buffer:
         _display_bytes(bytes(line_buffer))
     return received

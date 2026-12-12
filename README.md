@@ -213,6 +213,47 @@ python -m src.twelite.twelite_uart --receive-only --firmware app-uart --port COM
 
 工場出荷の標準アプリ`App_Twelite`へ戻した場合だけ、テストコマンドへ`--firmware app-twelite`を追加します。この場合は宛先・コマンド・LRC8を含むASCIIフレームへ自動変換します。
 
+### センサテレメトリ
+
+BNO055、BME280、ADS1015を読み取り、1秒ごとに5個の短いメッセージとして送信できます。同じ測定周期には同じ6桁の連番が付きます。TWELITEの1パケット80 byte制限を超えないよう、データ種類ごとに分割しています。
+
+```bash
+cd ~/SELECT4
+python3 -m src.twelite.sensor_telemetry
+```
+
+最初は5周期だけ送って確認できます。
+
+```bash
+python3 -m src.twelite.sensor_telemetry --count 5
+```
+
+送信周期を変更する場合は秒単位で指定します。実機の初期値は1秒です。
+
+```bash
+python3 -m src.twelite.sensor_telemetry --interval 2.0
+```
+
+| 先頭 | 内容 | 単位・並び |
+|---|---|---|
+| `I` | BNO055姿勢・校正・状態 | Heading, Roll, Pitch [deg]、SYS/GYR/ACC/MAG、Status、Error |
+| `A` | BNO055加速度・角速度 | X/Y/Z [m/s²]、X/Y/Z [deg/s] |
+| `M` | BNO055地磁気 | X/Y/Z [µT] |
+| `B` | BME280環境 | 温度[℃]、気圧[hPa]、湿度[%]、換算高度[m] |
+| `V` | ADS1015バッテリー | A0=`6S_1`、A1=`6S_2`、A2=`2S_1`の補正後電圧[V] |
+
+受信例は次のとおりです。実際にはApp_Uartの`;U;...`ヘッダとチェックサムが前後に付きます。
+
+```text
+I,000042,E,123.45,-6.78,9.01,C,3210,S,5,X,0
+A,000042,0.12,-0.34,9.81,G,1.20,-3.40,5.60
+M,000042,12.30,-45.60,78.90
+B,000042,T,23.45,P,1013.25,H,45.67,Z,12.34
+V,000042,25.200,25.100,8.400
+```
+
+この単体試験ではセンサー読取りまたはUART送信に失敗するとエラーを表示して終了します。Autoへの組込みは、単体で受信値を確認した後に行います。
+
 `/dev/serial0`が開けない場合は、シリアルコンソールが残っていないか、別プログラムがUARTを使用していないかを確認します。現在のVESC USB版とは競合しませんが、`src/motor_controller/vesc_uart`のテストとは同時に実行できません。
 
 ## 安全入力とVESC Kill
