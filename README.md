@@ -38,12 +38,12 @@ python3 main_manual.py
 
 ## Counter Click（LS7366R）配線
 
-GPIO番号はすべてBCM番号です。`wspec2026.kicad_sch`で確認した接続は次のとおりです。
+GPIO番号はすべてBCM番号です。`WSPEC_2026_V1`基板で確認した接続は次のとおりです。
 
 | Raspberry Pi Zero 2 W | 物理ピン | Counter Click | LS7366Rでの役割 |
 |---|---:|---|---|
 | GPIO26 | 37 | RST（mikroBUS 2番） | `CNT_EN`。Highでカウント、Lowで停止 |
-| GPIO27 | 13 | CS（mikroBUS 3番） | SPIチップセレクト（Active Low） |
+| GPIO8 / CE0 | 24 | CS（mikroBUS 3番） | SPIチップセレクト（Active Low） |
 | GPIO11 / SCLK | 23 | SCK（mikroBUS 4番） | SPIクロック |
 | GPIO9 / MISO | 21 | MISO（mikroBUS 5番） | Counter ClickからRaspberry Piへのデータ |
 | GPIO10 / MOSI | 19 | MOSI（mikroBUS 6番） | Raspberry PiからCounter Clickへのデータ |
@@ -78,19 +78,25 @@ sudo raspi-config
 
 `Interface Options` → `SPI` → `Yes`を選びます。
 
-回路図ではCSが標準のGPIO8ではなくGPIO27に接続されているため、`/boot/firmware/config.txt`へ次を追加します。
+新基板は標準のSPI0 CE0（GPIO8）を使用します。`/boot/firmware/config.txt`はSPIを有効にします。
+
+```ini
+dtparam=spi=on
+```
+
+旧配線で使用していた次の設定が残っている場合は、削除またはコメントアウトして再起動してください。
 
 ```ini
 dtoverlay=spi0-1cs,cs0_pin=27
 ```
 
-他の`spi0-*cs`設定と競合させないでください。再起動後、`/dev/spidev0.0`が存在することを確認します。
+再起動後、`/dev/spidev0.0`が存在することを確認します。
 
 ```bash
 ls -l /dev/spidev0.0
 ```
 
-Pythonでは`spidev.open(0, 0)`を使用します。GPIO27を使う場合でも、SPIデバイス番号を27にするわけではありません。
+Pythonでは`spidev.open(0, 0)`を使用し、CE0のGPIO8が自動的に制御されます。
 
 ## エンコーダー読み取り
 
@@ -130,19 +136,56 @@ with Encoder() as encoder:
     count = encoder.read_count()
 ```
 
-初期値は回路図に合わせて、`CNT_EN=GPIO26`、SPI0、CS0（GPIO27へ割り当て）、Mode 0、500 kHz、32 bit、4逓倍です。INT（GPIO19）はポーリング読み取りでは使用しません。
+初期値は新基板に合わせて、`CNT_EN=GPIO26`、SPI0、CS0（GPIO8）、Mode 0、500 kHz、32 bit、4逓倍です。INT（GPIO19）はポーリング読み取りでは使用しません。
+
+## I2Cセンサー単体試験
+
+`WSPEC_2026_V1`基板ではGPIO2（SDA）とGPIO3（SCL）へ、BNO055、BME280、ADS1015を接続しています。最初にI2Cを有効化し、OS標準のSMBusと確認ツールをインストールします。
+
+```bash
+sudo raspi-config
+sudo apt update
+sudo apt install -y python3-smbus i2c-tools
+```
+
+`raspi-config`では`Interface Options` → `I2C` → `Yes`を選び、必要なら再起動します。認識アドレスを確認します。
+
+```bash
+i2cdetect -y 1
+```
+
+通常はBNO055=`0x28`、BME280=`0x76`または`0x77`、ADS1015=`0x48`が表示されます。BME280をI2Cで使用するには、AE-BME280側のI2C用はんだジャンパ設定も必要です。
+
+各センサーを単独で読み取るコマンドは次のとおりです。
+
+```bash
+cd ~/SELECT4
+python3 -m src.sensors.bno055
+python3 -m src.sensors.bme280
+python3 -m src.sensors.ads1015
+```
+
+BNO055は姿勢角、加速度、角速度、地磁気、温度、校正状態を表示します。校正表示`SYS/GYR/ACC/MAG`は各0～3で、3が校正完了です。
+
+BME280は温度、気圧、湿度と海面気圧から換算した高度を表示します。高度の基準を変える場合は、例えば次のように指定します。
+
+```bash
+python3 -m src.sensors.bme280 --sea-level-hpa 1013.25
+```
+
+ADS1015はA0=`6S_1`、A1=`6S_2`、A2=`2S_1`として、ADC端子電圧と分圧補正後のバッテリー電圧を表示します。基板V1ではA2と2S分圧点の導通に問題がある可能性があるため、A2が0 V付近または不安定な値なら電源を切って導通を確認してください。
 
 ## 安全入力とVESC Kill
 
-VESCのADC2 Kill入力はBCM GPIO20（物理ピン38）から制御します。VESC Toolは`Kill Switch Mode = ADC2 High`に設定してください。
+ソフトウェアではVESCのADC2 Kill入力をBCM GPIO20（物理ピン38）から制御します。ただし基板V1ではGPIO20からJ11 `VESC_KILL`への配線がないため、Kill出力を使用するには基板側の改修が必要です。GPIO12はPC817からEM状態を読む入力のままとし、Kill出力には変更しません。
 
 | 機能 | BCM GPIO | 物理ピン | 論理 |
 |---|---:|---:|---|
 | EM入力 | 12 | 32 | 通常HIGH、非常停止LOW |
 | ブレーキサーボ | 13 | 33 | 110°解除、0°作動 |
 | VESC Kill | 20 | 38 | HIGH停止、LOW許可 |
-| front／上端 | 23 | 16 | 押下HIGH |
-| back／下端 | 24 | 18 | 押下HIGH |
+| front／上端 | 5 | 29 | 押下HIGH |
+| back／下端 | 6 | 31 | 押下HIGH |
 
 入力とKill出力の単体試験では、スイッチを離すとKillもLOWへ戻ります。テスト終了時はKill HIGHにして終了します。
 
@@ -179,11 +222,11 @@ python3 main_auto.py
 
 上昇到着時、復帰到着時、温度一時停止時は、最初にDuty 0%を送信します。VESCテレメトリの`duty_now`が±0.5%以内になったことを確認し、0.5秒待ってから機械ブレーキを0°へ動かします。2秒以内にDuty 0を確認できない場合は重大異常としてKill HIGHにします。EMは即時に、backおよび上昇中以外のfrontは0.5秒連続確認後に、通信状態にかかわらずKill HIGHとブレーキを作動させます。
 
-auto上昇中のfront（GPIO23）は衝突検知として扱います。HIGHが0.5秒連続したらDuty 0へ移行し、Duty 0確認後にブレーキとKillを掛けます。その後、下降方向へ1回最大0.05 m、最大Duty 10%の解除動作を最大3回行います。frontが0.20秒連続LOWになれば解除成功として、実際の位置から起動時の相対0 mへ通常復帰します。3回で解除できなければ安全停止を保持します。0.5秒未満のHIGHはノイズとして無視します。
+auto上昇中のfront（GPIO5）は衝突検知として扱います。HIGHが0.5秒連続したらDuty 0へ移行し、Duty 0確認後にブレーキとKillを掛けます。その後、下降方向へ1回最大0.05 m、最大Duty 10%の解除動作を最大3回行います。frontが0.20秒連続LOWになれば解除成功として、実際の位置から起動時の相対0 mへ通常復帰します。3回で解除できなければ安全停止を保持します。0.5秒未満のHIGHはノイズとして無視します。
 
 main、manual、autoは起動直後のfront/backノイズを停止履歴として残さないよう、初期値3秒後にバンパー監視を開始します。この3秒間は運転を許可せず、Kill HIGH・ブレーキ0°を維持します。EMは待たずに起動直後から監視します。監視開始後、frontまたはbackのHIGHが0.5秒途切れずに続いた場合だけ有効な安全入力として停止します。途中でLOWになれば確認時間をリセットします。
 
-front解除動作中はfrontが押されたままでも下降できます。一度解除成功した後の再検知は、0.5秒連続で通常の安全停止です。解除動作中にモーター温度が70℃以上になった場合はDuty 0とブレーキで待機し、60℃以下になったら試行回数を消費せず同じ解除動作を再開します。back（GPIO24）は下端検知として0.5秒連続で安全停止し、backからの自動復帰は行いません。
+front解除動作中はfrontが押されたままでも下降できます。一度解除成功した後の再検知は、0.5秒連続で通常の安全停止です。解除動作中にモーター温度が70℃以上になった場合はDuty 0とブレーキで待機し、60℃以下になったら試行回数を消費せず同じ解除動作を再開します。back（GPIO6）は下端検知として0.5秒連続で安全停止し、backからの自動復帰は行いません。
 
 GPIO、モーター、バッテリー、歯数、駆動輪、エンコーダー、回転方向、ブレーキサーボなど、機体を変更しない限り変わらない値は`config.py`にまとめています。別のクライマーへ転用するときは、原則として`config.py`を機体に合わせて変更します。
 

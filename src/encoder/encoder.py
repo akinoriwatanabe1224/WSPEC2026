@@ -1,9 +1,9 @@
 """Read a quadrature encoder through a Counter Click (LS7366R).
 
-The defaults match wspec2026.kicad_sch:
+The defaults match the WSPEC_2026_V1 PCB:
 
 * SPI0 SCK/MISO/MOSI: BCM GPIO11/GPIO9/GPIO10
-* SPI0 CS0: BCM GPIO27 (configured by a Device Tree overlay)
+* SPI0 CS0: BCM GPIO8 (standard CE0)
 * Counter enable: BCM GPIO26
 * Interrupt: BCM GPIO19 (not used by this polling driver)
 """
@@ -58,9 +58,9 @@ class Encoder:
     ) -> None:
         """Initialize the counter.
 
-        ``device=0`` expects SPI0 CS0 to be assigned to BCM GPIO27 with
-        ``dtoverlay=spi0-1cs,cs0_pin=27``.  The mikroBUS RST pin on Counter
-        Click carries the LS7366R CNT_EN signal; it is not a reset input.
+        ``device=0`` uses the standard SPI0 CS0 on BCM GPIO8.  The mikroBUS
+        RST pin on Counter Click carries the LS7366R CNT_EN signal; it is not
+        a reset input.
         """
 
         quadrature_modes = {1: 0x01, 2: 0x02, 4: 0x03}
