@@ -175,6 +175,41 @@ python3 -m src.sensors.bme280 --sea-level-hpa 1013.25
 
 ADS1015はA0=`6S_1`、A1=`6S_2`、A2=`2S_1`として、ADC端子電圧と分圧補正後のバッテリー電圧を表示します。基板V1ではA2と2S分圧点の導通に問題がある可能性があるため、A2が0 V付近または不安定な値なら電源を切って導通を確認してください。
 
+## TWELITEメッセージ送受信試験
+
+基板V1ではRaspberry PiのGPIO14/TXD（物理ピン8）をTWELITEのRXへ、TWELITEのTXをGPIO15/RXD（物理ピン10）へ接続しています。通信条件は`115200 bps / 8 bit / parityなし / 1 stop bit`です。
+
+任意の文字列を無線送信するには、送信側と受信側のTWELITEへシリアル通信アプリ`App_Uart`を書き込み、Application IDとチャンネルを同じ値にします。初期設定はヘッダ付き透過モードで、CRLFまでのデータを1回の無線パケットとして送ります。1メッセージはUTF-8変換後80 byte以内です。
+
+Raspberry Piのシリアルコンソールを無効、UARTハードウェアを有効にします。
+
+```bash
+sudo raspi-config
+```
+
+`Interface Options` → `Serial Port`で、ログインシェルは`No`、シリアルポートは`Yes`を選び、再起動後に確認します。
+
+```bash
+ls -l /dev/serial0
+```
+
+受信側TWELITEを先に起動してから、Raspberry Pi側で1回送ります。
+
+```bash
+cd ~/SELECT4
+python3 -m src.twelite.twelite_uart --message "SELECT4 TEST 001"
+```
+
+ヘッダ付き透過モードでは、Raspberry Pi側に`;U;...`形式の送信完了応答が出ます。これはTWELITEがUARTデータを受け付けて無線送信処理を行った確認であり、相手側への到達確認ではありません。相手側に`SELECT4 TEST 001`を含む`;U;...`が出れば無線通信成功です。
+
+Raspberry Pi側を受信待機にする場合は次を実行し、相手側TWELITEから送信します。
+
+```bash
+python3 -m src.twelite.twelite_uart --receive-only
+```
+
+`/dev/serial0`が開けない場合は、シリアルコンソールが残っていないか、別プログラムがUARTを使用していないかを確認します。現在のVESC USB版とは競合しませんが、`src/motor_controller/vesc_uart`のテストとは同時に実行できません。
+
 ## 安全入力とVESC Kill
 
 ソフトウェアではVESCのADC2 Kill入力をBCM GPIO20（物理ピン38）から制御します。ただし基板V1ではGPIO20からJ11 `VESC_KILL`への配線がないため、Kill出力を使用するには基板側の改修が必要です。GPIO12はPC817からEM状態を読む入力のままとし、Kill出力には変更しません。

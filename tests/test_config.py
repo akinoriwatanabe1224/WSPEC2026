@@ -20,6 +20,12 @@ class RobotConfigTests(unittest.TestCase):
         self.assertEqual(config.BME280_I2C_ADDRESSES, (0x76, 0x77))
         self.assertEqual(config.ADS1015_I2C_ADDRESS, 0x48)
 
+    def test_twelite_uses_primary_uart(self) -> None:
+        self.assertEqual(config.TWELITE_TX_GPIO, 14)
+        self.assertEqual(config.TWELITE_RX_GPIO, 15)
+        self.assertEqual(config.TWELITE_SERIAL_PORT, "/dev/serial0")
+        self.assertEqual(config.TWELITE_BAUDRATE, 115_200)
+
     def test_battery_divider_ratios(self) -> None:
         self.assertEqual(config.ADS1015_DIVIDER_RATIOS, (7.8, 7.8, 2.8))
 
