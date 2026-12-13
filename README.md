@@ -279,6 +279,30 @@ python3 -m src.micro_switch.micro_switch
 python3 -m src.emergency.emergency
 ```
 
+### 一定Duty・安全停止モーターテスト
+
+テザーとエンコーダーを使わず、VESC USBへ一定Dutyを送ってEM・front・backで停止するかを確認する専用テストです。初期値はDuty `+10%`、最大10秒です。開始確認中はGPIO20 LOW（Kill）・ブレーキ0°を維持し、開始直前にGPIO20 HIGHとGPIO12 HIGHを確認してからブレーキを解除します。
+
+```bash
+cd ~/SELECT4
+python3 -m src.motor_test.safety_motor_test
+```
+
+停止条件は次のとおりです。
+
+- EM：GPIO12 LOWで即時停止
+- front／back：HIGHが0.5秒連続すると停止
+- `Ctrl+C`、試験時間終了、VESC通信エラーでも停止
+- 停止時はGPIO20 LOW、Duty 0、ブレーキ0°にする
+
+Dutyの向きを逆転する場合は符号を変えます。試験時間も起動引数で変更できます。
+
+```bash
+python3 -m src.motor_test.safety_motor_test --duty -10 --seconds 5
+```
+
+初期値を変更する場合は`src/motor_test/safety_motor_test.py`上部の`TEST_DUTY_PERCENT`と`TEST_DURATION_SECONDS`を編集します。安全のため、指定できるDutyは初期状態で±20%以内に制限しています。VESC Toolは閉じ、VESC設定をUART制御またはPPM無効にし、機体を浮かせて実行してください。
+
 ## manual運転
 
 manual運転ではモーター指令をVESCのPPM入力に任せ、プログラムはEM・バンパー、機械ブレーキ、VESCテレメトリ、エンコーダー、CSV保存を担当します。EMは即時、front/backバンパーはHIGHが0.5秒連続した場合に、GPIO20をLOW（Kill）にしてブレーキを0°へ動かし、再起動まで停止をラッチします。
