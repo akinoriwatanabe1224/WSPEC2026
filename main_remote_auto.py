@@ -640,12 +640,12 @@ def main() -> int:
             )
         )
         safety = auto.SafetyMonitor(front, back, emergency, kill_output, servo)
-        emergency.when_activated = lambda: safety.trip("EMERGENCY")
+        emergency.when_activated = safety.handle_emergency_input
 
         try:
-            if emergency.is_active:
-                safety.trip("EMERGENCY")
-                safety.raise_if_tripped()
+            # GPIO20 LOW中はGPIO12もLOW。ブレーキ作動中にReady回路を検査する。
+            safety.request_ready()
+            kill_output.on()
             auto.wait_before_bumper_monitoring(safety)
             safety.enable_bumper_monitoring()
             auto.confirm_initial_bumper_state(safety)
@@ -916,10 +916,10 @@ def main() -> int:
 
                 last_values = ensure_vesc_ready(vesc, safety)
                 safety.set_mode("UP" if plan.direction == "UP" else "RETURN")
-                # 命令待ち中はブレーキ作動。ここで初めて解除する。
+                # Ready成立を確認してから機械ブレーキを解除する。
+                safety.request_ready()
                 auto.release_brake(servo)
                 safety.raise_if_tripped()
-                kill_output.off()
 
                 def poll_motion_command() -> str | None:
                     incoming = commands.receive()

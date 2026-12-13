@@ -34,6 +34,7 @@ from config import (
     EMERGENCY_ACTIVE_STATE,
     EMERGENCY_BOUNCE_SECONDS,
     EMERGENCY_GPIO,
+    EMERGENCY_READY_SETTLE_SECONDS,
     ENCODER_PPR,
     ENCODER_QUADRATURE,
     FRONT_BUMPER_GPIO,
@@ -177,12 +178,15 @@ def safety_inputs(
     front: Button,
     back: Button,
     emergency: DigitalInputDevice,
+    kill_output: DigitalOutputDevice,
     bumper_filter: BumperHoldFilter,
 ) -> list[str]:
     """EMと、連続確認済みのバンパー入力名を返す。"""
 
     reasons: list[str] = []
-    if emergency.is_active:
+    # GPIO20 LOW中はPC817もOFFになってGPIO12がLOWになるため、
+    # Ready要求中（GPIO20 HIGH）だけGPIO12 LOWをEMとして扱う。
+    if not bool(kill_output.value) and emergency.is_active:
         reasons.append("EMERGENCY")
     reasons.extend(
         bumper_filter.confirmed_reasons(
@@ -195,8 +199,9 @@ def safety_inputs(
 
 def wait_before_bumper_monitoring(
     emergency: DigitalInputDevice,
+    kill_output: DigitalOutputDevice,
 ) -> list[str]:
-    """Killとブレーキを維持し、EMだけ監視しながら起動ノイズを待つ。"""
+    """Killとブレーキを維持し、バンパー監視開始まで待つ。"""
 
     print(
         f"Bumper monitoring starts after "
@@ -204,7 +209,7 @@ def wait_before_bumper_monitoring(
     )
     deadline = time.monotonic() + BUMPER_STARTUP_DELAY_SECONDS
     while time.monotonic() < deadline:
-        if emergency.is_active:
+        if not bool(kill_output.value) and emergency.is_active:
             return ["EMERGENCY"]
         time.sleep(0.05)
     return []
@@ -214,12 +219,19 @@ def confirm_initial_bumper_state(
     front: Button,
     back: Button,
     emergency: DigitalInputDevice,
+    kill_output: DigitalOutputDevice,
     bumper_filter: BumperHoldFilter,
 ) -> list[str]:
     """起動時にHIGHなら、Kill中のまま0.5秒の連続確認を行う。"""
 
     while True:
-        reasons = safety_inputs(front, back, emergency, bumper_filter)
+        reasons = safety_inputs(
+            front,
+            back,
+            emergency,
+            kill_output,
+            bumper_filter,
+        )
         if reasons:
             return reasons
         if not front.is_pressed and not back.is_pressed:
@@ -234,15 +246,33 @@ def apply_stop(kill_output: DigitalOutputDevice, servo: AngularServo) -> None:
     servo.angle = BRAKE_APPLIED_ANGLE_DEGREES
 
 
+def request_ready(
+    kill_output: DigitalOutputDevice,
+    emergency: DigitalInputDevice,
+) -> bool:
+    """GPIO20をHIGHにし、PC817経由のReady成立を確認する。"""
+
+    # active_high=Falseなのでoff()が物理GPIO20 HIGH（Ready要求）。
+    kill_output.off()
+    time.sleep(EMERGENCY_READY_SETTLE_SECONDS)
+    if emergency.is_active:
+        kill_output.on()
+        return False
+    return True
+
+
 def release_for_operation(
     kill_output: DigitalOutputDevice,
     servo: AngularServo,
-) -> None:
-    """Release the mechanical brake, then permit normal VESC PPM operation."""
+    emergency: DigitalInputDevice,
+) -> bool:
+    """PC817のReady成立を確認してから機械ブレーキを解除する。"""
 
+    if not request_ready(kill_output, emergency):
+        return False
     servo.angle = BRAKE_RELEASED_ANGLE_DEGREES
     time.sleep(BRAKE_SERVO_MOVE_SECONDS)
-    kill_output.off()
+    return True
 
 
 def main() -> int:
@@ -354,13 +384,26 @@ def main() -> int:
         counts_per_revolution = ENCODER_PPR * ENCODER_QUADRATURE
         bumper_filter = BumperHoldFilter(BUMPER_CONFIRM_SECONDS)
 
+        # GPIO20 LOW中はGPIO12もLOWになるため、ブレーキ作動中に一度だけ
+        # GPIO20 HIGHを要求してEM解除を確認し、その後LOWへ戻して待機する。
+        if request_ready(kill_output, emergency):
+            kill_output.on()
+            initial_reasons = []
+        else:
+            initial_reasons = ["EMERGENCY"]
+
         # 起動ノイズを停止履歴として残さない。待機中はGPIO20 LOW・ブレーキ0°。
-        initial_reasons = wait_before_bumper_monitoring(emergency)
+        if not initial_reasons:
+            initial_reasons = wait_before_bumper_monitoring(
+                emergency,
+                kill_output,
+            )
         if not initial_reasons:
             initial_reasons = confirm_initial_bumper_state(
                 front,
                 back,
                 emergency,
+                kill_output,
                 bumper_filter,
             )
         safety_latched = bool(initial_reasons)
@@ -369,8 +412,13 @@ def main() -> int:
             apply_stop(kill_output, servo)
             event = f"START_STOPPED:{safety_reason}"
         else:
-            release_for_operation(kill_output, servo)
-            event = "START_OPERATION_ENABLED"
+            if release_for_operation(kill_output, servo, emergency):
+                event = "START_OPERATION_ENABLED"
+            else:
+                safety_latched = True
+                safety_reason = "EMERGENCY"
+                apply_stop(kill_output, servo)
+                event = f"START_STOPPED:{safety_reason}"
 
         print("SELECT4 main started")
         print(f"VESC port : {vesc.port}")
@@ -404,6 +452,7 @@ def main() -> int:
                     front,
                     back,
                     emergency,
+                    kill_output,
                     bumper_filter,
                 )
                 if active_reasons and not safety_latched:
@@ -487,7 +536,7 @@ def main() -> int:
                     encoder_rpm,
                     int(front.is_pressed),
                     int(back.is_pressed),
-                    int(emergency.is_active),
+                    int(not bool(kill_output.value) and emergency.is_active),
                     int(safety_latched),
                     safety_reason,
                     servo.angle,

@@ -30,6 +30,7 @@ from config import (
     DRIVE_WHEEL_DIAMETER_M,
     EMERGENCY_ACTIVE_STATE,
     EMERGENCY_GPIO,
+    EMERGENCY_READY_SETTLE_SECONDS,
     ENCODER_PPR,
     ENCODER_QUADRATURE,
     ENCODER_TO_DRIVE_RATIO,
@@ -351,7 +352,7 @@ class SafetyMonitor:
 
         self.poll_bumpers()
         reasons: list[str] = []
-        if self.emergency.is_active:
+        if self.emergency_active:
             reasons.append("EMERGENCY")
         with self._lock:
             if self._front_confirmed:
@@ -359,6 +360,38 @@ class SafetyMonitor:
             if self._back_confirmed:
                 reasons.append("LOWER_LIMIT_BACK")
         return reasons
+
+    @property
+    def ready_requested(self) -> bool:
+        """GPIO20 HIGHでReadyを要求している間だけTrueを返す。"""
+
+        return not bool(self.kill_output.value)
+
+    @property
+    def emergency_active(self) -> bool:
+        """Ready要求中にPC817の確認入力がLOWならEM作動と判定する。"""
+
+        return self.ready_requested and self.emergency.is_active
+
+    def handle_emergency_input(self) -> None:
+        """GPIO20 LOWによる自己KillをEM押下と誤認しないように監視する。"""
+
+        if self.emergency_active:
+            self.trip("EMERGENCY")
+
+    def request_ready(self) -> None:
+        """GPIO20をHIGHにし、PC817経由のReady確認後だけ運転を許可する。"""
+
+        if self.event.is_set():
+            raise AutoControlError(f"安全停止: {self.reason}")
+        # active_high=Falseなのでoff()が物理GPIO20 HIGH（Ready要求）。
+        self.kill_output.off()
+        time.sleep(EMERGENCY_READY_SETTLE_SECONDS)
+        if self.emergency.is_active:
+            # EM押下・断線時はPC817がReadyを成立させない。ソフト側もLOWへ戻す。
+            self.kill_output.on()
+            self.trip("EMERGENCY_NOT_READY")
+            raise AutoControlError(f"安全停止: {self.reason}")
 
     def set_mode(self, mode: str) -> None:
         """front入力の扱いを現在の運転段階に合わせて切り替える。"""
@@ -677,6 +710,11 @@ class AutoCsvLogger:
                     )
                     self.telemetry_internal_error_reported = True
                 self.telemetry = None
+        emergency_active = getattr(
+            safety,
+            "emergency_active",
+            not bool(safety.kill_output.value) and safety.emergency.is_active,
+        )
         row = base[:-1] + [
             phase,
             commanded_duty_percent,
@@ -689,7 +727,7 @@ class AutoCsvLogger:
             self.tolerance_m,
             int(safety.front.is_pressed),
             int(safety.back.is_pressed),
-            int(safety.emergency.is_active),
+            int(emergency_active),
             int(safety.event.is_set()),
             safety.reason,
             safety.servo.angle,
@@ -1039,9 +1077,9 @@ def release_front_collision(
             f"最大Duty {FRONT_RELEASE_MAX_DUTY_PERCENT:.1f}%",
             flush=True,
         )
+        safety.request_ready()
         release_brake(safety.servo)
         safety.raise_if_tripped()
-        safety.kill_output.off()
 
         while True:
             loop_start = time.monotonic()
@@ -1819,13 +1857,14 @@ def main() -> int:
             )
         )
         safety = SafetyMonitor(front, back, emergency, kill_output, servo)
-        # EMは起動直後から監視し、front/backだけ監視開始を遅らせる。
-        emergency.when_activated = lambda: safety.trip("EMERGENCY")
+        # GPIO20 HIGH中だけEM入力を監視し、front/backは開始を遅らせる。
+        emergency.when_activated = safety.handle_emergency_input
 
         try:
-            if emergency.is_active:
-                safety.trip("EMERGENCY")
-                safety.raise_if_tripped()
+            # GPIO20 LOW中はGPIO12もLOWになる回路。ブレーキを保持したまま
+            # 一度Readyを要求し、PC817経由でEM解除を確認してからLOWへ戻す。
+            safety.request_ready()
+            kill_output.on()
 
             wait_before_bumper_monitoring(safety)
             safety.enable_bumper_monitoring()
@@ -1935,9 +1974,9 @@ def main() -> int:
             print("自動上昇を開始します")
             safety.raise_if_tripped()
             safety.set_mode("UP")
-            # 運転開始直前まで機械ブレーキを作動させておく。
+            # Ready成立を確認してから機械ブレーキを解除する。
+            safety.request_ready()
             release_brake(servo)
-            kill_output.off()
 
             last_values, up_stop_reason = run_motion_segment(
                 "UP",
@@ -1986,9 +2025,9 @@ def main() -> int:
                 logger,
             )
             safety.set_mode("RETURN")
+            safety.request_ready()
             release_brake(servo)
             safety.raise_if_tripped()
-            kill_output.off()
             print(f"初期位置へ復帰します。復帰距離={return_distance_m:.3f}m")
             last_values, _ = run_motion_segment(
                 "RETURN",

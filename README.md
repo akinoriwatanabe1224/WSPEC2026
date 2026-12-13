@@ -258,17 +258,21 @@ V,000042,25.200,25.100,8.400
 
 ## 安全入力とVESC Kill
 
-ソフトウェアではVESCのADC2 Kill入力をBCM GPIO20（物理ピン38）から制御します。基板側は改修済みで、GPIO20 HIGHがReady（運転許可）、LOWがKill（停止）です。VESC Toolの`Kill Switch Mode`は`ADC2 Low`にします。GPIO12はPC817からEM状態を読む入力のままとし、Kill出力には変更しません。
+ソフトウェアではVESCのADC2 Kill回路をBCM GPIO20（物理ピン38）から制御します。基板のR25位置にはNch MOSFETを追加し、SourceをR25のGND側、DrainをPC817の2番ピン側、GateをGPIO20へ接続しています。GPIO20 HIGHはReady要求、LOWはKill要求です。VESC Toolの`Kill Switch Mode`は`ADC2 Low`にします。
+
+GPIO20 HIGH中はPC817が有効になり、NCのEM接点が閉じている場合だけGPIO12がHIGHになります。EM押下または配線断ではGPIO12とVESC ADC2がLOWのままになり、ハード回路がReadyを成立させません。GPIO20 LOW中もPC817がOFFになってGPIO12はLOWになるため、ソフトウェアはこのLOWをEM押下とは判定しません。GPIO20 HIGHへ切り替えた後、0.10秒以内にGPIO12 HIGHを確認できた場合だけ運転を開始します。
+
+Raspberry Piの起動前・再起動中にMOSFETゲートが浮かないよう、GPIO20とGNDの間には10 kΩ程度のゲートプルダウン抵抗を入れます。
 
 | 機能 | BCM GPIO | 物理ピン | 論理 |
 |---|---:|---:|---|
-| EM入力 | 12 | 32 | 通常HIGH、非常停止LOW |
+| EM／Ready確認入力 | 12 | 32 | GPIO20 HIGH中、EM解除でHIGH・EM作動/断線でLOW |
 | ブレーキサーボ | 13 | 33 | 110°解除、0°作動 |
-| VESC Kill | 20 | 38 | HIGH Ready（運転許可）、LOW Kill（停止） |
+| VESC Ready要求 | 20 | 38 | HIGH Ready要求、LOW Kill要求 |
 | front／上端 | 5 | 29 | 押下HIGH |
 | back／下端 | 6 | 31 | 押下HIGH |
 
-入力とKill出力の単体試験では、EMを離すとGPIO20はHIGH（Ready）へ戻ります。EMを押したときとテスト終了時はGPIO20をLOW（Kill）にします。
+単体試験中はGPIO20をHIGHに保ちます。EM解除ではGPIO12 HIGHとなり、EM押下・断線ではPC817によってVESC側がKillのままGPIO12 LOWになります。`Ctrl+C`で終了するとGPIO20をLOW（Kill）へ戻します。
 
 ```bash
 python3 -m src.micro_switch.micro_switch
@@ -287,7 +291,7 @@ python3 main_manual.py
 
 ## auto運転
 
-auto運転の距離入力・開始確認中はGPIO20をLOW（Kill）、機械ブレーキを0°で保持します。ターミナルへ目標上昇距離[m]を入力し、内容を確認して`y`を入力した後、運転開始直前にGPIO20をHIGH（Ready）へ切り替えてブレーキを110°へ解除します。垂直設置時に入力待ちの自重下降を防ぐための変更です。
+auto運転の距離入力・開始確認中はGPIO20をLOW（Kill）、機械ブレーキを0°で保持します。ターミナルへ目標上昇距離[m]を入力し、内容を確認して`y`を入力した後、運転開始直前にGPIO20をHIGH（Ready要求）へ切り替えます。0.10秒待ってGPIO12 HIGHを確認できた場合だけブレーキを110°へ解除します。垂直設置時に入力待ちの自重下降を防ぎ、EM押下・断線中の開始も防止します。
 
 autoではUSBからDuty指令を送ります。PPMアプリとの指令競合を避けるため、VESC Toolを`APP to Use = UART`へ変更するか、PPMの`Control Type = Off`にしてください。プロポは中立にして、auto中は操作しません。
 
@@ -325,7 +329,7 @@ python3 main_auto.py --no-telemetry
 
 auto上昇中のfront（GPIO5）は衝突検知として扱います。HIGHが0.5秒連続したらDuty 0へ移行し、Duty 0確認後にブレーキとKillを掛けます。その後、下降方向へ1回最大0.05 m、最大Duty 10%の解除動作を最大3回行います。frontが0.20秒連続LOWになれば解除成功として、実際の位置から起動時の相対0 mへ通常復帰します。3回で解除できなければ安全停止を保持します。0.5秒未満のHIGHはノイズとして無視します。
 
-main、manual、autoは起動直後のfront/backノイズを停止履歴として残さないよう、初期値3秒後にバンパー監視を開始します。この3秒間は運転を許可せず、GPIO20 LOW（Kill）・ブレーキ0°を維持します。EMは待たずに起動直後から監視します。監視開始後、frontまたはbackのHIGHが0.5秒途切れずに続いた場合だけ有効な安全入力として停止します。途中でLOWになれば確認時間をリセットします。
+main、manual、autoは起動時にブレーキ0°のまま一度GPIO20をHIGHにし、GPIO12 HIGHによってEM解除を確認した後、GPIO20 LOWへ戻します。front/backノイズを停止履歴として残さないよう、初期値3秒後にバンパー監視を開始します。この3秒間と入力待ちはGPIO20 LOW（Kill）・ブレーキ0°です。GPIO20 LOW中のGPIO12 LOWはソフトウェア自身のKill結果なので無視し、運転直前に必ず再度Ready確認を行います。運転中にGPIO12がLOWになった場合は即時停止します。frontまたはbackはHIGHが0.5秒途切れずに続いた場合だけ停止します。
 
 front解除動作中はfrontが押されたままでも下降できます。一度解除成功した後の再検知は、0.5秒連続で通常の安全停止です。解除動作中にモーター温度が70℃以上になった場合はDuty 0とブレーキで待機し、60℃以下になったら試行回数を消費せず同じ解除動作を再開します。back（GPIO6）は下端検知として0.5秒連続で安全停止し、backからの自動復帰は行いません。
 

@@ -1,16 +1,9 @@
 """config.pyで指定したEM入力とVESC Kill出力を確認する。
 
-Expected wiring::
-
-    Raspberry Pi 5 V --- NC emergency contact --- 10 kOhm ---+--- GPIO12
-                                                             |
-                                                           18 kOhm
-                                                             |
-                                                            GND
-
-EM解除時はGPIO12が約3.2 VのHIGHになる。EMを押す、または5 V側の
-配線が切れると18 kOhmでLOWになり、非常停止として扱う。非常停止中
-だけGPIO20をLOWにし、EMを解除するとHIGHへ戻す。
+R25位置へ追加したNch MOSFETをGPIO20で駆動する。GPIO20 HIGHで
+PC817を有効化し、NCのEM接点が閉じている場合だけGPIO12がHIGHになる。
+EM押下・断線時はGPIO12とVESC ADC2がLOWのままになる。GPIO20 LOW中は
+GPIO12もLOWになるため、この単体試験ではGPIO20をHIGHに保ってEMを読む。
 """
 
 from __future__ import annotations
@@ -27,6 +20,7 @@ from config import (  # noqa: E402
     EMERGENCY_ACTIVE_STATE,
     EMERGENCY_BOUNCE_SECONDS as BOUNCE_TIME_SECONDS,
     EMERGENCY_GPIO,
+    EMERGENCY_READY_SETTLE_SECONDS,
     VESC_KILL_ACTIVE_HIGH,
     VESC_KILL_GPIO,
 )
@@ -42,7 +36,11 @@ def print_state(emergency_active: bool) -> None:
         state = "EMERGENCY ACTIVE (LOW)"
     else:
         state = "ready (HIGH)"
-    kill_state = "LOW (KILL)" if emergency_active else "HIGH (READY)"
+    kill_state = (
+        "HIGH (READY REQUEST) / VESC LOW (KILL)"
+        if emergency_active
+        else "HIGH (READY)"
+    )
     print(
         f"[{timestamp}] EM GPIO{EMERGENCY_GPIO}: {state} | "
         f"Kill GPIO{VESC_KILL_GPIO}: {kill_state}",
@@ -66,24 +64,23 @@ def main() -> int:
         initial_value=True,
     )
 
-    def update_output(active: bool) -> None:
-        if active:
-            kill_output.on()
-        else:
-            kill_output.off()
+    def report_input(active: bool) -> None:
         print_state(active)
-
-    emergency.when_activated = lambda: update_output(True)
-    emergency.when_deactivated = lambda: update_output(False)
 
     print("Emergency-stop input test")
     print(f"Input: BCM GPIO{EMERGENCY_GPIO}")
     print(f"VESC Kill: BCM GPIO{VESC_KILL_GPIO}")
     print("Normal: HIGH / Emergency or wire break: LOW")
-    print("External divider: 10 kOhm / 18 kOhm; internal pull disabled")
+    print("GPIO20 HIGH requests Ready; PC817 keeps VESC Kill LOW while EM is active")
     print("Press Ctrl+C to stop")
     print("-" * 62)
-    update_output(emergency.is_active)
+    # ブレーキとVESCを安全にした状態で使う単体試験。GPIO20 HIGH中だけ
+    # GPIO12が実際のEM状態を表す。EM押下中はハード側がReadyを遮断する。
+    kill_output.off()
+    time.sleep(EMERGENCY_READY_SETTLE_SECONDS)
+    report_input(emergency.is_active)
+    emergency.when_activated = lambda: report_input(True)
+    emergency.when_deactivated = lambda: report_input(False)
 
     try:
         while True:
@@ -93,6 +90,8 @@ def main() -> int:
         return 0
     finally:
         # テスト終了後にモーターが許可されたままにならないようにする。
+        emergency.when_activated = None
+        emergency.when_deactivated = None
         kill_output.on()
         emergency.close()
         kill_output.close()
