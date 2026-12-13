@@ -135,6 +135,12 @@ class TweliteUart:
         waiting = int(getattr(self.serial, "in_waiting", 0))
         return self.serial.read(waiting if waiting > 0 else 1)
 
+    def read_waiting(self) -> bytes:
+        """待機中のUARTデータだけを読み、データがなければ即座に返す。"""
+
+        waiting = int(getattr(self.serial, "in_waiting", 0))
+        return self.serial.read(waiting) if waiting > 0 else b""
+
     def close(self) -> None:
         if self._owns_port:
             self.serial.close()

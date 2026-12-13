@@ -48,6 +48,8 @@ from config import (
     UP_DUTY_SIGN,
     VESC_KILL_ACTIVE_HIGH,
     VESC_KILL_GPIO,
+    TWELITE_BAUDRATE,
+    TWELITE_SERIAL_PORT,
 )
 from src.control.motion import (
     counts_per_meter,
@@ -72,6 +74,10 @@ from src.motor_controller.vesc_usb.log_vesc_usb import (
     unique_log_path,
 )
 from src.motor_controller.vesc_usb.vesc_usb import VescUsb, list_serial_ports
+from src.twelite.auto_telemetry import (
+    AUTO_SENSOR_CSV_HEADER,
+    AutoTelemetryWorker,
+)
 
 
 # =============================================================================
@@ -153,6 +159,17 @@ FRONT_RELEASE_WRONG_DIRECTION_ALLOWANCE_M = 0.01
 CONTROL_RATE_HZ = 20.0
 USB_SYNC_INTERVAL_SECONDS = 5.0
 
+# TWELITEテレメトリ。状態・距離は2 Hz、I2Cセンサは1 Hzで送信する。
+# UARTや無線、I2Cセンサに異常が起きてもAuto制御は停止しない。
+AUTO_TELEMETRY_ENABLED = True
+AUTO_TELEMETRY_STATE_RATE_HZ = 2.0
+AUTO_TELEMETRY_SENSOR_RATE_HZ = 1.0
+# 短時間に無線パケットを集中させないための最小送信間隔。
+AUTO_TELEMETRY_PACKET_GAP_SECONDS = 0.10
+# TWELITEまたはI2Cセンサを再初期化するまでの待ち時間。
+AUTO_TELEMETRY_RECONNECT_SECONDS = 5.0
+AUTO_TELEMETRY_SEA_LEVEL_PRESSURE_HPA = 1013.25
+
 # VESCはUSBシリアル、ログは別のUSBメモリとして個別に自動検出する。
 DEFAULT_VESC_SERIAL_PORT = "auto"
 DEFAULT_USB_MEMORY_ROOT = None
@@ -181,6 +198,17 @@ AUTO_CSV_HEADER = CSV_HEADER[:-1] + [
     "brake_angle_degrees",
     "vesc_kill_active",
     "event",
+    "session_mode",
+    "cycle_number",
+    "move_id",
+    "remote_command_sequence",
+    "requested_direction",
+    "requested_distance_m",
+    "up_max_duty_percent",
+    "down_max_duty_percent",
+    "state_transition",
+    "confirmation_required",
+    *AUTO_SENSOR_CSV_HEADER,
     CSV_HEADER[-1],
 ]
 
@@ -559,12 +587,28 @@ class AutoCsvLogger:
         csv_file: Any,
         target_distance_m: float,
         tolerance_m: float,
+        telemetry: AutoTelemetryWorker | None = None,
+        session_mode: str = "LOCAL_AUTO",
     ) -> None:
         self.csv_file = csv_file
         self.writer = csv.writer(csv_file)
         self.writer.writerow(AUTO_CSV_HEADER)
         self.target_distance_m = target_distance_m
         self.tolerance_m = tolerance_m
+        self.telemetry = telemetry
+        self.telemetry_internal_error_reported = False
+        self.remote_context: dict[str, Any] = {
+            "session_mode": session_mode,
+            "cycle_number": "",
+            "move_id": "",
+            "remote_command_sequence": "",
+            "requested_direction": "",
+            "requested_distance_m": "",
+            "up_max_duty_percent": "",
+            "down_max_duty_percent": "",
+            "state_transition": "",
+            "confirmation_required": 0,
+        }
         self.start_time = time.monotonic()
         self.last_sync = self.start_time
         self.tachometer_start: int | None = None
@@ -576,6 +620,14 @@ class AutoCsvLogger:
         self.tachometer_start = get_value(values, "tachometer")
         self.tachometer_abs_start = get_value(values, "tachometer_abs")
 
+    def set_remote_context(self, **values: Any) -> None:
+        """遠隔運転固有の列を、次回以降のCSV行へ反映する。"""
+
+        unknown = set(values) - set(self.remote_context)
+        if unknown:
+            raise KeyError(f"未定義の遠隔ログ項目です: {sorted(unknown)}")
+        self.remote_context.update(values)
+
     def write(
         self,
         values: Any,
@@ -586,6 +638,7 @@ class AutoCsvLogger:
         safety: SafetyMonitor,
         event: str = "",
         read_error: str = "",
+        telemetry_state: str | None = None,
     ) -> None:
         """1サンプルを書き、一定時間ごとにUSBメモリへ同期する。"""
 
@@ -601,6 +654,29 @@ class AutoCsvLogger:
             tachometer_start=self.tachometer_start,
             tachometer_abs_start=self.tachometer_abs_start,
         )
+        auto_state = telemetry_state or phase
+        sensor_values: list[Any] = [None] * len(AUTO_SENSOR_CSV_HEADER)
+        if self.telemetry is not None:
+            try:
+                self.telemetry.update_motion(
+                    auto_state,
+                    tracker.position_m,
+                    remaining_distance_m,
+                    commanded_duty_percent,
+                    values,
+                    event,
+                )
+                sensor_values = self.telemetry.csv_sensor_values(now)
+            except Exception as exc:
+                # テレメトリ内部の不具合も安全制御・CSV本体へ波及させない。
+                if not self.telemetry_internal_error_reported:
+                    print(
+                        f"[TELEMETRY WARN] 状態更新失敗: {type(exc).__name__}: "
+                        f"{exc}（Auto制御は継続）",
+                        flush=True,
+                    )
+                    self.telemetry_internal_error_reported = True
+                self.telemetry = None
         row = base[:-1] + [
             phase,
             commanded_duty_percent,
@@ -619,9 +695,13 @@ class AutoCsvLogger:
             safety.servo.angle,
             int(bool(safety.kill_output.value)),
             event,
+            *self.remote_context.values(),
+            *sensor_values,
             base[-1],
         ]
         self.writer.writerow(row)
+        # 遷移名は発生した行だけへ記録し、通常サンプルへ残し続けない。
+        self.remote_context["state_transition"] = ""
         self.csv_file.flush()
         if now - self.last_sync >= USB_SYNC_INTERVAL_SECONDS:
             os.fsync(self.csv_file.fileno())
@@ -645,6 +725,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--timeout", type=float, default=0.3)
+    parser.add_argument(
+        "--no-telemetry",
+        action="store_true",
+        help="TWELITE・I2CセンサのAutoテレメトリだけを無効化する",
+    )
+    parser.add_argument(
+        "--twelite-port",
+        default=TWELITE_SERIAL_PORT,
+        help="TWELITE UARTポート",
+    )
+    parser.add_argument(
+        "--twelite-baud",
+        type=int,
+        default=TWELITE_BAUDRATE,
+        help="TWELITE UARTボーレート",
+    )
     parser.add_argument("--list-ports", action="store_true")
     return parser
 
@@ -686,6 +782,13 @@ def validate_settings() -> None:
         raise ValueError("想定速度は正、時間安全率は1以上にしてください")
     if CONTROL_RATE_HZ <= 0 or STARTUP_ENCODER_SPEED_LIMIT_M_S <= 0:
         raise ValueError("制御周期とエンコーダー最大速度は正にしてください")
+    if (
+        AUTO_TELEMETRY_STATE_RATE_HZ <= 0
+        or AUTO_TELEMETRY_SENSOR_RATE_HZ <= 0
+        or AUTO_TELEMETRY_PACKET_GAP_SECONDS < 0
+        or AUTO_TELEMETRY_RECONNECT_SECONDS <= 0
+    ):
+        raise ValueError("Autoテレメトリ周期・再接続設定が不正です")
     if ENCODER_SPEED_SAFETY_MARGIN < 1:
         raise ValueError("エンコーダー速度安全率は1以上にしてください")
     if ENCODER_ANOMALY_RETRY_COUNT < ENCODER_ANOMALY_REQUIRED_VALID_READS:
@@ -1208,6 +1311,7 @@ def run_motion_segment(
                 remaining_m,
                 safety,
                 event=f"{phase}_ORIGIN",
+                telemetry_state="RETURN_STOP",
             )
             print(
                 f"[{phase}] 原点到着: 位置={tracker.position_m:.3f}m"
@@ -1298,6 +1402,20 @@ def run_motion_segment(
         vesc.set_duty_percent(commanded_duty)
         values = vesc.get_values()
         check_vesc_values(values)
+        if return_to_zero:
+            telemetry_state = (
+                "RETURN_ACCEL"
+                if current_duty_magnitude < maximum_duty_percent - 1e-9
+                else "RETURN_CRUISE"
+            )
+        elif deceleration_latched:
+            telemetry_state = "UP_DECEL"
+        else:
+            telemetry_state = (
+                "UP_ACCEL"
+                if current_duty_magnitude < maximum_duty_percent - 1e-9
+                else "UP_CRUISE"
+            )
         logger.write(
             values,
             tracker,
@@ -1310,6 +1428,7 @@ def run_motion_segment(
                 if deceleration_started_this_loop
                 else ""
             ),
+            telemetry_state=telemetry_state,
         )
 
         if (
@@ -1326,6 +1445,7 @@ def run_motion_segment(
                 remaining_m,
                 safety,
                 event=f"{phase}_RAMP_ZERO",
+                telemetry_state="UP_STOP",
             )
             target_error_m = segment_distance_m - abs(tracker.position_m)
             print(
@@ -1452,7 +1572,7 @@ def ensure_vesc_ready_for_return(
     )
 
 
-def prompt_target_distance() -> float | None:
+def prompt_target_distance(telemetry_enabled: bool = True) -> float | None:
     """目標距離を入力し、内容を表示してy/nで最終確認する。"""
 
     while True:
@@ -1599,6 +1719,15 @@ def prompt_target_distance() -> float | None:
         f"{MOTOR_TEMPERATURE_RESUME_C:.0f}℃以下で同じ処理を再開"
     )
     print("停止地点から起動時の相対0 mまで自動的に戻ります")
+    if telemetry_enabled:
+        print(
+            "TWELITE送信       : "
+            f"状態・距離 {AUTO_TELEMETRY_STATE_RATE_HZ:.1f} Hz / "
+            f"センサ {AUTO_TELEMETRY_SENSOR_RATE_HZ:.1f} Hz"
+        )
+        print("無線・センサ異常  : Auto制御を止めず、再接続を試行")
+    else:
+        print("TWELITE送信       : 無効")
     print("重要: auto時はVESC ToolをUART、またはPPM Control TypeをOffにしてください")
     print("-" * 64)
     answer = input("この内容で開始しますか？ [y/N]: ").strip().lower()
@@ -1642,6 +1771,7 @@ def main() -> int:
     logger: AutoCsvLogger | None = None
     tracker: EncoderTracker | None = None
     last_values: Any = None
+    telemetry: AutoTelemetryWorker | None = None
 
     with ExitStack() as stack:
         # ソフトウェアPWMによるサーボのぴくつきを避けるためpigpioを使う。
@@ -1706,13 +1836,10 @@ def main() -> int:
                 safety.trip("+".join(initial_reasons))
                 safety.raise_if_tripped()
 
-            # 指定どおり、実行時にブレーキを解除してから距離を入力する。
-            release_brake(servo)
-            print(
-                f"ブレーキを{BRAKE_RELEASED_ANGLE_DEGREES:.0f}°へ解除しました。"
-                "VESC Killは確認完了までHIGHです"
-            )
-            target_distance_m = prompt_target_distance()
+            # 距離入力・確認中に自重で下降しないよう、ブレーキを保持する。
+            print("目標入力・開始確認中はKill HIGH・ブレーキ0°を保持します")
+            telemetry_requested = AUTO_TELEMETRY_ENABLED and not args.no_telemetry
+            target_distance_m = prompt_target_distance(telemetry_requested)
             safety.raise_if_tripped()
             if target_distance_m is None:
                 print("開始をキャンセルしました")
@@ -1730,7 +1857,40 @@ def main() -> int:
                 args.usb_root,
                 args.suffix,
             )
-            logger = AutoCsvLogger(csv_file, target_distance_m, tolerance_m)
+            if telemetry_requested:
+                try:
+                    telemetry = AutoTelemetryWorker(
+                        port=args.twelite_port,
+                        baudrate=args.twelite_baud,
+                        state_rate_hz=AUTO_TELEMETRY_STATE_RATE_HZ,
+                        sensor_rate_hz=AUTO_TELEMETRY_SENSOR_RATE_HZ,
+                        minimum_packet_gap_seconds=(
+                            AUTO_TELEMETRY_PACKET_GAP_SECONDS
+                        ),
+                        reconnect_seconds=AUTO_TELEMETRY_RECONNECT_SECONDS,
+                        sea_level_pressure_hpa=(
+                            AUTO_TELEMETRY_SEA_LEVEL_PRESSURE_HPA
+                        ),
+                    )
+                    telemetry.start()
+                    stack.callback(telemetry.stop)
+                except Exception as telemetry_exc:
+                    # テレメトリ起動自体に失敗してもAuto運転は継続する。
+                    if telemetry is not None:
+                        telemetry.stop()
+                    telemetry = None
+                    print(
+                        "[TELEMETRY WARN] 起動失敗: "
+                        f"{type(telemetry_exc).__name__}: {telemetry_exc}"
+                        "（Auto制御は継続）",
+                        flush=True,
+                    )
+            logger = AutoCsvLogger(
+                csv_file,
+                target_distance_m,
+                tolerance_m,
+                telemetry=telemetry,
+            )
 
             encoder = stack.enter_context(Encoder(quadrature=ENCODER_QUADRATURE))
             baseline = stable_encoder_baseline(encoder)
@@ -1759,10 +1919,21 @@ def main() -> int:
             print(f"CSV保存先: {log_path}")
             print(f"USBメモリ: {log_path.parent.parent}")
             print(f"VESCシリアル: {vesc.port}")
+            if telemetry is not None:
+                print(
+                    f"TWELITEテレメトリ: {args.twelite_port} / "
+                    f"状態{AUTO_TELEMETRY_STATE_RATE_HZ:.1f} Hz / "
+                    f"センサ{AUTO_TELEMETRY_SENSOR_RATE_HZ:.1f} Hz"
+                )
+                print("無線・センサ異常が発生してもAuto制御は継続します")
+            else:
+                print("TWELITEテレメトリ: 無効")
             print(f"エンコーダー生値: {baseline}（この値を相対0として使用）")
             print("自動上昇を開始します")
             safety.raise_if_tripped()
             safety.set_mode("UP")
+            # 運転開始直前まで機械ブレーキを作動させておく。
+            release_brake(servo)
             kill_output.off()
 
             last_values, up_stop_reason = run_motion_segment(

@@ -9,8 +9,7 @@ from __future__ import annotations
 
 
 # GPIO番号はBCM番号。WSPEC_2026_V1基板のfront/rearはGPIO5/GPIO6。
-# VESC Killはソフト上GPIO20だが、基板V1では物理ピン38からJ11への配線が
-# ないため、実機で使うには基板側の改修が必要。
+# VESC KillはGPIO20（物理ピン38）。基板側の改修済みでHIGH停止として使用できる。
 EMERGENCY_GPIO = 12
 SERVO_GPIO = 13
 VESC_KILL_GPIO = 20
@@ -91,6 +90,8 @@ TWELITE_MAX_PAYLOAD_BYTES = 80
 # 実機の回転方向。
 UP_DUTY_SIGN = 1.0
 RETURN_DUTY_SIGN = -1.0
+# エンコーダー距離は上昇で正、下降で負へ変化する。
+ENCODER_UP_POSITION_SIGN = 1.0
 
 # マイクロサーボMG92Bと機械ブレーキ。
 BRAKE_RELEASED_ANGLE_DEGREES = 110.0

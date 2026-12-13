@@ -252,13 +252,13 @@ B,000042,T,23.45,P,1013.25,H,45.67,Z,12.34
 V,000042,25.200,25.100,8.400
 ```
 
-この単体試験ではセンサー読取りまたはUART送信に失敗するとエラーを表示して終了します。Autoへの組込みは、単体で受信値を確認した後に行います。
+この単体試験ではセンサー読取りまたはUART送信に失敗するとエラーを表示して終了します。Auto運転では次のとおり別スレッドで読み取り・送信するため、扱いが異なります。
 
 `/dev/serial0`が開けない場合は、シリアルコンソールが残っていないか、別プログラムがUARTを使用していないかを確認します。現在のVESC USB版とは競合しませんが、`src/motor_controller/vesc_uart`のテストとは同時に実行できません。
 
 ## 安全入力とVESC Kill
 
-ソフトウェアではVESCのADC2 Kill入力をBCM GPIO20（物理ピン38）から制御します。ただし基板V1ではGPIO20からJ11 `VESC_KILL`への配線がないため、Kill出力を使用するには基板側の改修が必要です。GPIO12はPC817からEM状態を読む入力のままとし、Kill出力には変更しません。
+ソフトウェアではVESCのADC2 Kill入力をBCM GPIO20（物理ピン38）から制御します。基板側は改修済みで、GPIO20 HIGHでVESC Killを作動できます。GPIO12はPC817からEM状態を読む入力のままとし、Kill出力には変更しません。
 
 | 機能 | BCM GPIO | 物理ピン | 論理 |
 |---|---:|---:|---|
@@ -287,12 +287,32 @@ python3 main_manual.py
 
 ## auto運転
 
-auto運転を開始するとブレーキを110°へ解除します。この時点ではVESC KillをHIGHに保ちます。ターミナルへ目標上昇距離[m]を入力し、内容を確認して`y`を入力すると運転を開始します。
+auto運転の距離入力・開始確認中はVESC KillをHIGH、機械ブレーキを0°で保持します。ターミナルへ目標上昇距離[m]を入力し、内容を確認して`y`を入力した後、運転開始直前にだけブレーキを110°へ解除します。垂直設置時に入力待ちの自重下降を防ぐための変更です。
 
 autoではUSBからDuty指令を送ります。PPMアプリとの指令競合を避けるため、VESC Toolを`APP to Use = UART`へ変更するか、PPMの`Control Type = Off`にしてください。プロポは中立にして、auto中は操作しません。
 
 ```bash
 python3 main_auto.py
+```
+
+### Autoテレメトリ
+
+Auto運転ではTWELITEテレメトリを既定で有効にします。制御周期20 Hzとは別のバックグラウンド処理で、現在の遷移状態・距離・残距離・Duty・モーターRPM・モーター温度を2 Hz、BNO055・BME280・ADS1015を1 Hzで送ります。`UP_ACCEL`、`UP_CRUISE`、`UP_DECEL`、`GOAL_WAIT`、`RETURN_ACCEL`、`RETURN_CRUISE`、`COMPLETE`、`ERROR`などの状態は、2 Hzの定期送信に加えて変化した時にも優先送信します。
+
+| 先頭 | 内容 | 例 |
+|---|---|---|
+| `S` | 2 Hzの運転状態 | `S,000123,UP_CRUISE,D,12.34,R,87.66,U,20.0,M,1150,T,45.2` |
+| `E` | 状態変化・イベント | `E,000123,STATE,UP_ACCEL>UP_CRUISE` |
+| `I/A/M/B/V` | 1 Hzのセンサ値 | 上の「センサテレメトリ」と同じ |
+
+ここで`D`は開始位置からの距離[m]、`R`は残距離[m]、`U`はDuty[%]、`M`はモーターRPM、`T`はモーター温度[℃]です。全メッセージをApp_Uartの80 byte制限内に収めます。
+
+重要: TWELITEの未接続、無線断、UART送信エラー、I2Cセンサ読取りエラーではAuto制御を停止しません。有限長キューを使って制御ループを待たせず、5秒ごとに再接続を試みます。異常はターミナルへ`[TELEMETRY WARN]`として表示し、CSVの`sensor_error`または`twelite_error`にも記録します。EM、バンパー、エンコーダー、VESCなど既存の安全停止条件は変更しません。
+
+各Auto CSVには`auto_state`とBNO055・BME280・ADS1015の測定値、測定値の経過時間、センサ／TWELITEエラーを追加します。一時的に無線を使わずAutoだけ動かす場合は、次のように無効化できます。
+
+```bash
+python3 main_auto.py --no-telemetry
 ```
 
 駆動輪直径30 mm、エンコーダー5120 PPR、4逓倍、駆動輪との比率1対1として、約217299.5 count/mで距離を計算します。LS7366Rの生値はゼロにせず、開始時の安定値から差分を積算します。Scorpion HK5-4030-1005は10極（5極対）、動力伝達は17歯から57歯なので減速比は約3.3529です。56歯は左右へ伝達する中継用で減速比には含めません。
@@ -349,6 +369,233 @@ Auto上昇の加減速は固定距離ではなく、現在Dutyから0%まで一�
 - `BUMPER_CONFIRM_SECONDS`: front/backを有効とする連続HIGH時間。初期値0.5秒
 
 EM・back、上昇中以外のfront、エンコーダー異常値、VESC通信エラー、VESC fault、制限時間超過、プログラム例外では、理由をターミナルとCSVへ記録してKill HIGH・ブレーキ0°にします。重大異常後はプロセスをすぐ終了せず、オペレーターが確認して`Ctrl+C`を押すまで停止出力を保持します。
+
+## MONOSTICK遠隔・連続昇降Auto
+
+`main_remote_auto.py`は、Raspberry Pi側のプログラムを一度起動した後、MONOSTICKを接続した別PCから目標距離、上昇MaxDuty、下降MaxDuty、UP、DOWN、STOP、終了を指定する版です。上昇後は時間で自動復帰せず、`TOP_HOLD`でKill HIGH・ブレーキ0°を保持し、PCからDOWNを受け取るまで待ちます。DOWN後もプログラムを終了せず、`BOTTOM_HOLD`から次のUPを受け付けます。
+
+### 実機と通信の前提
+
+基板上TWELITE DIPとMONOSTICKの両方を`App_Uart`のモード`E`へ設定し、次を一致させます。
+
+| 設定 | 現在値 |
+|---|---|
+| Application ID | `0x67720103` |
+| 周波数チャンネル | `18` |
+| UART | `115200 bps / 8N1` |
+| 通信モード | `E`（ヘッダ付き透過） |
+| 基板TWELITE DIP SID | `0x8105ABE5` |
+| 操作用MONOSTICK SID | `0x810640CD` |
+
+SIDは写真で確認した現在の個体値です。TWELITEまたはMONOSTICKを交換した場合は、本体印字またはTWELITE STAGEのタイトルに表示されるSIDへ変更します。
+
+- Raspberry Pi側：`main_remote_auto.py`上部の`ALLOWED_MONOSTICK_ADDRESS`、または起動引数`--controller-address`
+- PC側：`remote_auto_controller.py`上部の`DEFAULT_ROBOT_ADDRESS`、または起動引数`--robot-address`
+
+Application IDは通信グループの識別には使えますが、暗号学的な認証ではありません。このプログラムでは誤った端末からの命令を避けるため送信元SIDも検査します。物理EMは引き続き独立した最終安全手段です。
+
+### Raspberry Pi側の起動
+
+VESC Toolを`APP to Use = UART`へ変更するか、PPMの`Control Type = Off`にします。MONOSTICK側からCONFIGを受け取るまでは、Kill HIGH・ブレーキ0°を保持します。
+
+```bash
+cd ~/SELECT4
+python3 main_remote_auto.py
+```
+
+許可するMONOSTICKを明示する場合：
+
+```bash
+python3 main_remote_auto.py --controller-address 0x810640CD
+```
+
+SSHやテザリングが切れてもプロセスを残すにはtmux内で起動します。
+
+```bash
+cd ~/SELECT4
+tmux new -s select_remote
+python3 main_remote_auto.py
+```
+
+### 操作用PCの準備
+
+PC側はPython 3と`pyserial`を使用します。SELECT4フォルダ一式をGitで取得し、PowerShellで次を実行します。
+
+```powershell
+cd "取得したフォルダ\SELECT4"
+py -m pip install pyserial
+py remote_auto_controller.py --list-ports
+```
+
+表示されたMONOSTICKのポートを指定します。
+
+```powershell
+py remote_auto_controller.py --port COM4
+```
+
+基板TWELITE DIPのSIDを明示する場合：
+
+```powershell
+py remote_auto_controller.py --port COM4 --robot-address 0x8105ABE5
+```
+
+TWELITE STAGE、Tera Term、シリアルモニタなど、同じCOMポートを開くソフトはすべて閉じてください。1つのCOMポートを複数プログラムから同時には使用できません。
+
+### PC側の操作
+
+起動直後に次を入力します。
+
+```text
+目標上昇距離[m]: 5
+上昇MaxDuty[%]: 20
+下降MaxDuty[%]: 15
+ログ名: A202
+```
+
+Raspberry Pi側でも距離とDutyを再検査します。初期値では距離`0.02～150 m`、Duty`2～50%`だけを許可します。範囲は`main_remote_auto.py`上部の日本語コメント付き定数で変更できます。
+
+操作メニュー：
+
+```text
+[U] 上昇
+[D] 下降
+[C] 距離・上昇Duty・下降Dutyの変更
+[S] Duty 0・Kill HIGH・ブレーキ0°で現在位置を保持
+[E] 安全停止してCSVを閉じ、Raspberry Pi側プログラムを終了
+[Q] PC側だけ終了（非常停止ではない）
+```
+
+UPでは、現在位置からの相対移動距離と上昇Dutyを入力します。DOWNで距離を空欄にすると、直前の通常UPを開始した位置へエンコーダーで戻ります。
+
+```text
+DOWN距離[m]（直前のUP開始位置へ戻るならEnter）:
+```
+
+戻り切らなかった場合は、もう一度DOWNを選んで`0.10`などの補正距離と低いDutyを指定できます。この追加DOWNは現在位置からの相対移動です。
+
+### 状態遷移と確認
+
+通常の順序は次のとおりです。
+
+```text
+WAIT_CONFIG
+  → WAIT_COMMAND
+  → UP_READY → UP_ACCEL → UP_CRUISE → UP_DECEL
+  → TOP_HOLD（時間制限なし）
+  → DOWN_READY → DOWN_ACCEL → DOWN_CRUISE
+  → BOTTOM_HOLD
+  → 次のUPを受付
+```
+
+初回DOWN、DOWN後の連続DOWN、UP後の連続UPでは、Raspberry Piが確認トークンを発行します。PC画面で距離とDutyを確認して`y`を入力した場合だけ実行します。確認は30秒で失効します。無線再送で同じ命令が届いても、同じ6桁の命令連番は一度しか実行しません。
+
+移動中は安全入力と制御周期を優先します。`S`と`E`は移動中でも受理しますが、新しいUP/DOWNおよび設定変更には`BUSY`を返します。一度停止保持してから次の方向を指定してください。方向を即時反転することはありません。
+
+### ブレーキとKill
+
+| 状態 | GPIO20 VESC Kill | 機械ブレーキ |
+|---|---|---|
+| 起動・CONFIG待ち | HIGH | 0°・作動 |
+| UP/DOWN命令待ち | HIGH | 0°・作動 |
+| TOP_HOLD / BOTTOM_HOLD | HIGH | 0°・作動 |
+| 移動中 | LOW | 110°・解除 |
+| 異常停止・終了 | HIGH | 0°・作動 |
+
+移動停止ではDuty 0をVESCテレメトリで確認してから機械ブレーキを掛けます。移動開始時も、VESC通信とDuty 0を確認するまでブレーキを解除しません。ブレーキ解除中の自重降下が実機で残る場合は、保持DutyまたはVESCの保持方式を別途実機ログから決めます。機械ブレーキへ不明なモータートルクを掛けないため、現時点では自動プリロードを入れていません。
+
+### front・back・EM
+
+- UP中のfront：Duty 0後、既存どおり0.05 mずつ最大3回DOWN方向へ解除を試みます。解除後は自動で原点へ戻らず`TOP_HOLD`になります。
+- DOWN中のback：従来どおり安全停止をラッチします。
+- EM：通信状態や運転状態に関係なく即時にKill HIGH・ブレーキ0°です。
+- 安全停止後：無線命令では解除せず、実機を確認してRaspberry Pi側プロセスを終了・再起動します。
+
+### 無線断の方針
+
+無線は状態遷移命令とテレメトリに使用し、20 HzのDuty制御には使用しません。
+
+- UP受理後の無線断：指定距離までUPを継続
+- TOP_HOLD中の無線断：Kill HIGH・ブレーキ0°で待機
+- DOWN受理後の無線断：指定した戻り先までDOWNを継続
+- UART・TWELITE・センサ異常：Auto制御を停止しない。5秒ごとに再接続
+- EM、バンパー、エンコーダー、VESC異常：従来どおり安全停止
+
+PC側は応答がなければ、同じ連番・同じ内容を最大3回再送します。3回とも応答がなくても命令が到達済みの可能性があるため、新しい連番で同じ命令を送らず、2 Hzの状態テレメトリを確認します。
+
+### 無線プロトコル
+
+App_UartモードEの`;U;...;payload;XX;`内の`payload`を次の形式にします。すべてASCII、CRLFを除いて80 byte以内です。
+
+| 方向 | 形式 | 用途 |
+|---|---|---|
+| PC→Pi | `C,000001,CONFIG,5.000,20.00,15.00,A202` | 距離、UP Duty、DOWN Duty、ログ名 |
+| PC→Pi | `C,000002,UP,5.000,20.00` | 現在位置から5 m上昇 |
+| PC→Pi | `C,000003,DOWN,HOME,15.00` | 直前UPの開始位置へ下降 |
+| PC→Pi | `C,000004,DOWN,0.100,5.00` | 現在位置から0.1 m追加下降 |
+| PC→Pi | `C,000005,STOP` | 現在の移動を停止保持 |
+| PC→Pi | `C,000006,END` | 安全終了・CSV保存 |
+| PC→Pi | `C,000007,CONFIRM,000004` | 確認トークンを承認 |
+| Pi→PC | `K,000002,OK,UP` | 命令受理 |
+| Pi→PC | `K,000004,CONFIRM,000004,DOWN,0.100,5.00` | 連続方向の確認要求 |
+| Pi→PC | `K,000002,NG,BUSY` | 運転中などで拒否 |
+| Pi→PC | `S,...` | 状態・距離・Duty・RPM・温度を2 Hz送信 |
+| Pi→PC | `E,...` | 遷移・イベント発生時の優先送信 |
+| Pi→PC | `I/A/M/B/V,...` | BNO055、BME280、ADS1015を1 Hz送信 |
+
+実装の参照先：
+
+- 共通プロトコル：`src/twelite/remote_protocol.py`
+- Pi側UART送受信ワーカー：`src/twelite/auto_telemetry.py`
+- Pi側遠隔Auto：`main_remote_auto.py`
+- PC側操作：`remote_auto_controller.py`
+- プロトコル単体テスト：`tests/test_remote_protocol.py`
+
+### CSVログ
+
+1回の`main_remote_auto.py`起動につき1つのCSVへ連続記録します。従来のVESC・エンコーダー・安全入力・BNO055・BME280・ADS1015に加えて次を保存します。
+
+```text
+session_mode
+cycle_number
+move_id
+remote_command_sequence
+requested_direction
+requested_distance_m
+up_max_duty_percent
+down_max_duty_percent
+auto_state
+state_transition
+confirmation_required
+event
+```
+
+`cycle_number`は通常のUP開始ごと、`move_id`は追加UP/DOWNを含む実際の移動ごとに増えます。`state_transition`は遷移が発生した行だけへ記録します。ログ名を途中でCONFIG変更しても、すでに開いているCSVファイル名は変更せず、距離とDutyだけを以後の行へ反映します。
+
+### 別PC・AIへ渡すデバッグ情報
+
+不具合相談時はREADMEとともに、秘密情報を除いて次を渡します。
+
+Raspberry Pi側：
+
+```bash
+cd ~/SELECT4
+git rev-parse --short HEAD
+python3 main_remote_auto.py --list-ports
+ls -l /dev/serial0 /dev/serial/by-id/
+pinctrl get 5 6 12 13 14 15 20
+sudo dmesg --ctime | tail -n 80
+```
+
+PC側：
+
+```powershell
+git rev-parse --short HEAD
+py --version
+py -m pip show pyserial
+py remote_auto_controller.py --list-ports
+```
+
+併せて、Pi側ターミナル出力、PC側の`[TX]`・`[ACK]`・`[STATE]`、該当CSVを共有します。Application ID、チャンネル、モード、両方のSIDも確認します。`PermissionError`または「port already open」は、TWELITE STAGEなどがCOMポートを使用している可能性があります。`[TX]`だけで`[ACK]`がない場合は、SIDフィルタ、Application ID、チャンネル、モードE、UARTボーレートを順に確認します。
 
 ## tmuxでの実行
 
