@@ -1,8 +1,8 @@
 """前後バンパーのマイクロスイッチとVESC Kill出力を確認する。
 
 スイッチは3.3 VをCOM、NOをGPIOへ接続し、内部プルダウンを使用する。
-前後どちらかが設定時間連続で押された場合にVESC KillをHIGHにし、確認済みの
-スイッチを離すとLOWへ戻す。GPIOと確認時間はconfig.pyから読み込む。
+前後どちらかが設定時間連続で押された場合にVESC KillをLOWにし、確認済みの
+スイッチを離すとHIGHへ戻す。GPIOと確認時間はconfig.pyから読み込む。
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ def main() -> int:
         pull_up=BUMPER_PULL_UP,
         bounce_time=BOUNCE_TIME_SECONDS,
     )
-    # 初期化中はVESCを動かさないため、KillをHIGHから開始する。
+    # initial_value=Trueは論理Kill作動。active_high=Falseなので物理出力はLOW。
     kill_output = DigitalOutputDevice(
         VESC_KILL_GPIO,
         active_high=VESC_KILL_ACTIVE_HIGH,
@@ -128,10 +128,10 @@ def main() -> int:
                 kill_active = should_kill
                 if kill_active:
                     kill_output.on()
-                    state = "HIGH (KILL)"
+                    state = "LOW (KILL)"
                 else:
                     kill_output.off()
-                    state = "LOW (READY)"
+                    state = "HIGH (READY)"
                 print(f"VESC Kill GPIO{VESC_KILL_GPIO}: {state}", flush=True)
 
             time.sleep(POLL_INTERVAL_SECONDS)

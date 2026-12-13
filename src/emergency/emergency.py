@@ -10,7 +10,7 @@ Expected wiring::
 
 EM解除時はGPIO12が約3.2 VのHIGHになる。EMを押す、または5 V側の
 配線が切れると18 kOhmでLOWになり、非常停止として扱う。非常停止中
-だけGPIO20をHIGHにし、EMを解除するとLOWへ戻す。
+だけGPIO20をLOWにし、EMを解除するとHIGHへ戻す。
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def print_state(emergency_active: bool) -> None:
         state = "EMERGENCY ACTIVE (LOW)"
     else:
         state = "ready (HIGH)"
-    kill_state = "HIGH (KILL)" if emergency_active else "LOW (READY)"
+    kill_state = "LOW (KILL)" if emergency_active else "HIGH (READY)"
     print(
         f"[{timestamp}] EM GPIO{EMERGENCY_GPIO}: {state} | "
         f"Kill GPIO{VESC_KILL_GPIO}: {kill_state}",
@@ -59,7 +59,7 @@ def main() -> int:
         active_state=EMERGENCY_ACTIVE_STATE,
         bounce_time=BOUNCE_TIME_SECONDS,
     )
-    # 初期化中はVESCを動かさないため、KillをHIGHから開始する。
+    # initial_value=Trueは論理Kill作動。active_high=Falseなので物理出力はLOW。
     kill_output = DigitalOutputDevice(
         VESC_KILL_GPIO,
         active_high=VESC_KILL_ACTIVE_HIGH,

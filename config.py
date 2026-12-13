@@ -9,15 +9,16 @@ from __future__ import annotations
 
 
 # GPIO番号はBCM番号。WSPEC_2026_V1基板のfront/rearはGPIO5/GPIO6。
-# VESC KillはGPIO20（物理ピン38）。基板側の改修済みでHIGH停止として使用できる。
+# VESC KillはGPIO20（物理ピン38）。実機はGPIO20 HIGHでReady、LOWでKill。
 EMERGENCY_GPIO = 12
 SERVO_GPIO = 13
 VESC_KILL_GPIO = 20
 FRONT_BUMPER_GPIO = 5
 BACK_BUMPER_GPIO = 6
 
-# VESC Toolは Kill Switch Mode = ADC2 High とする。
-VESC_KILL_ACTIVE_HIGH = True
+# VESC Toolは Kill Switch Mode = ADC2 Low とする。
+# gpiozeroのon()を「Kill作動」の意味で使い続け、物理出力だけLOWに反転する。
+VESC_KILL_ACTIVE_HIGH = False
 
 # front/backはNO接点で、通常LOW・押下HIGH。
 # EMは外部分圧とNC接点を使用し、通常HIGH・非常停止または断線LOW。

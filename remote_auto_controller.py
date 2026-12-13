@@ -315,7 +315,7 @@ def main() -> int:
                 controller.send_and_wait(payload, sequence)
             elif choice == "e":
                 answer = input(
-                    "Duty 0・Kill HIGH・ブレーキを保持してログを閉じますか？ [y/N]: "
+                    "Duty 0・GPIO20 LOW（Kill）・ブレーキを保持してログを閉じますか？ [y/N]: "
                 ).strip().lower()
                 if answer in ("y", "yes"):
                     sequence = controller.next_sequence()

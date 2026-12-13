@@ -354,7 +354,7 @@ def main() -> int:
         counts_per_revolution = ENCODER_PPR * ENCODER_QUADRATURE
         bumper_filter = BumperHoldFilter(BUMPER_CONFIRM_SECONDS)
 
-        # 起動ノイズを停止履歴として残さない。待機中はKill HIGH・ブレーキ0°。
+        # 起動ノイズを停止履歴として残さない。待機中はGPIO20 LOW・ブレーキ0°。
         initial_reasons = wait_before_bumper_monitoring(emergency)
         if not initial_reasons:
             initial_reasons = confirm_initial_bumper_state(

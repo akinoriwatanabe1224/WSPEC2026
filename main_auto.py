@@ -828,7 +828,7 @@ def wait_before_bumper_monitoring(safety: SafetyMonitor) -> None:
 
     print(
         f"バンパー監視は{BUMPER_STARTUP_DELAY_SECONDS:.1f}秒後に開始します。"
-        "待機中はKill HIGH・ブレーキ0°です"
+        "待機中はKill作動（GPIO20 LOW）・ブレーキ0°です"
     )
     deadline = time.monotonic() + BUMPER_STARTUP_DELAY_SECONDS
     while time.monotonic() < deadline:
@@ -864,7 +864,7 @@ def hold_error_stop(safety: SafetyMonitor) -> None:
     """重大異常後、オペレーターが確認するまでKillとブレーキを保持する。"""
 
     print(
-        "[SAFETY STOP] Kill HIGH・ブレーキ0°を保持しています。\n"
+        "[SAFETY STOP] Kill作動（GPIO20 LOW）・ブレーキ0°を保持しています。\n"
         "機体とVESCを安全にしてからCtrl+Cで終了してください。",
         flush=True,
     )
@@ -1778,7 +1778,7 @@ def main() -> int:
         gpio_factory = configure_gpiozero_for_pigpio()
         stack.callback(gpio_factory.close)
 
-        # すべての初期化が終わるまではKill HIGH・ブレーキ作動から始める。
+        # 初期化中はKill作動（GPIO20 LOW）・ブレーキ作動から始める。
         kill_output = stack.enter_context(
             DigitalOutputDevice(
                 VESC_KILL_GPIO,
@@ -1837,7 +1837,10 @@ def main() -> int:
                 safety.raise_if_tripped()
 
             # 距離入力・確認中に自重で下降しないよう、ブレーキを保持する。
-            print("目標入力・開始確認中はKill HIGH・ブレーキ0°を保持します")
+            print(
+                "目標入力・開始確認中はKill作動（GPIO20 LOW）・"
+                "ブレーキ0°を保持します"
+            )
             telemetry_requested = AUTO_TELEMETRY_ENABLED and not args.no_telemetry
             target_distance_m = prompt_target_distance(telemetry_requested)
             safety.raise_if_tripped()
@@ -2051,7 +2054,7 @@ def main() -> int:
                 print("\n安全停止保持を終了します")
             return 1
         finally:
-            # 正常・異常にかかわらず、終了時はDuty 0、Kill HIGH、ブレーキ0°。
+            # 終了時はDuty 0、Kill作動（GPIO20 LOW）、ブレーキ0°。
             if vesc is not None:
                 try:
                     send_zero_duty(vesc)

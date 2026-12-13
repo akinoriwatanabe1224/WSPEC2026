@@ -6,6 +6,7 @@ import config
 class RobotConfigTests(unittest.TestCase):
     def test_vesc_kill_software_output_remains_gpio20(self) -> None:
         self.assertEqual(config.VESC_KILL_GPIO, 20)
+        self.assertFalse(config.VESC_KILL_ACTIVE_HIGH)
 
     def test_bumpers_match_wspec_2026_v1_board(self) -> None:
         self.assertEqual(config.FRONT_BUMPER_GPIO, 5)

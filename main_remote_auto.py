@@ -681,7 +681,7 @@ def main() -> int:
 
             print("REMOTE Auto ready")
             print(f"許可MONOSTICK SID: 0x{args.controller_address:08X}")
-            print("設定待機中もKill HIGH・ブレーキ0°を保持します")
+            print("設定待機中もKill作動（GPIO20 LOW）・ブレーキ0°を保持します")
 
             # 最初のCONFIGを受け取るまで、モーターを動かさず待つ。
             while commands.configuration is None:
@@ -740,7 +740,7 @@ def main() -> int:
             safe_hold_state = "WAIT_COMMAND"
 
             while not end_requested:
-                # 全待機状態でKill HIGH・ブレーキ作動を維持する。
+                # 全待機状態でKill作動（GPIO20 LOW）・ブレーキ作動を維持する。
                 kill_output.on()
                 servo.angle = BRAKE_APPLIED_ANGLE_DEGREES
                 safety.set_mode("NORMAL")
